@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
+import '../lib/registration_lock.dart';
 import '../lib/upstream/api/api.dart' as api;
 import '../lib/upstream/frb_generated.dart';
 
@@ -56,8 +57,20 @@ Future<void> main(List<String> arguments) async {
     return;
   }
 
+  // Own the registration before opening the engine, and use the canonical path
+  // so symlink aliases resolve to the same state the lock covers. The reason is
+  // bounded and path-free, like the sidecar's.
+  final registrationDirectory = tryClaimRegistrationDirectory(statePath);
+  if (registrationDirectory == null) {
+    print(jsonEncode(<String, Object?>{'result': 'registration_unavailable'}));
+    exitCode = 2;
+    return;
+  }
+
   await RustLib.init(externalLibrary: ExternalLibrary.open(libraryPath));
-  final restored = await api.SharedPushState.restore(path: statePath);
+  final restored = await api.SharedPushState.restore(
+    path: registrationDirectory,
+  );
   if (restored == null) {
     print(jsonEncode(<String, Object?>{'result': 'state_unavailable'}));
     exitCode = 3;

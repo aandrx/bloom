@@ -20,6 +20,7 @@ import '../lib/attachment_cache.dart';
 import '../lib/engine_preflight.dart';
 import '../lib/payload_codec.dart';
 import '../lib/protocol.dart';
+import '../lib/registration_lock.dart';
 import '../lib/send_coordinator.dart';
 import '../lib/attachment_send.dart';
 import '../lib/single_flight.dart';
@@ -224,6 +225,20 @@ Future<void> main(List<String> arguments) async {
     exitCode = 2;
     return;
   }
+  // The daemon removes its listener before cancellation, so a successor can
+  // start while this process still drains. Claim the registration before the
+  // engine library is initialized or any state is restored; the claim lasts
+  // until this OS process exits. Keep the reason path-free.
+  final registrationDirectory =
+      tryClaimRegistrationDirectory(config.stateDirectory);
+  if (registrationDirectory == null) {
+    stderr.writeln(
+      'error: registration state is unavailable or already in use',
+    );
+    writeProtocolFrame(errorFrame(code: ProtocolCodes.engineUnavailable));
+    exitCode = 3;
+    return;
+  }
 
   try {
     await RustLib.init(
@@ -240,7 +255,7 @@ Future<void> main(List<String> arguments) async {
     return;
   }
   final restored = await api.SharedPushState.restore(
-    path: config.stateDirectory,
+    path: registrationDirectory,
   );
   if (restored == null) {
     writeProtocolFrame(errorFrame(code: ProtocolCodes.engineUnavailable));
