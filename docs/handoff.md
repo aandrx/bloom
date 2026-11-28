@@ -97,7 +97,7 @@ Visual review: `scripts/tui-review.sh OUTPUT_DIR` captures a 37-state synthetic 
 
 See `../README.md` and `tui.md`. Requires pinned Rust/Dart, a compatible installed OpenBubbles engine and existing registration, resolved sidecar packages, and exclusive engine-state ownership. From the checkout, install `apps/bloomd` and `apps/bloom-tui` separately. Cargo installs three Rust executables, not Dart or the sidecar. Keep the sidecar tree and export an absolute `BLOOM_ENGINE_SCRIPT`. `$CARGO_HOME/bin` must be on PATH. The installed launcher does not source `.env`; the repository script sources a trusted repository-root `.env`.
 
-Never delete a database to work around a missing keychain entry. Never start a second account owner to diagnose a socket error. External engine logs are not covered by the TUI's diagnostic allowlist; review before sharing.
+Never delete a database to work around a missing keychain entry. Never start a second account owner to diagnose a socket error. For a manual daemon stop, send `SIGTERM` and wait for the process to exit before restarting Bloom or opening OpenBubbles. The daemon removes its socket before it finishes draining. External engine logs are not covered by the TUI's diagnostic allowlist; review before sharing.
 
 ## Latest evidence and handoff state
 

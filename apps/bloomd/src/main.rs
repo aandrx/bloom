@@ -3,7 +3,7 @@
 //! Owns the encrypted store and the local IPC socket, supervises the engine sidecar
 //! child process, persists engine events before fanning them out, and serves clients.
 
-use bloom_secrets::OsKeyring;
+use bloom_secrets::{OsKeyring, SecretStore};
 use bloomd::{
     config::DaemonConfig,
     engine::{engine_slot, Engine, EVENT_CAPACITY},
@@ -216,6 +216,11 @@ async fn main() -> ExitCode {
         }
     };
 
+    run_daemon(config, &OsKeyring).await
+}
+
+/// Run normal startup and serve until a termination signal, then drain.
+async fn run_daemon(config: DaemonConfig, secrets: &dyn SecretStore) -> ExitCode {
     if let Some(parent) = config.socket_path.parent() {
         if let Err(error) = create_private_dir(parent) {
             eprintln!("bloomd: cannot prepare socket directory: {error}");
@@ -223,7 +228,7 @@ async fn main() -> ExitCode {
         }
     }
 
-    let store = match EncryptedStore::open_or_create(&config.store_path, &OsKeyring) {
+    let store = match EncryptedStore::open_or_create(&config.store_path, secrets) {
         Ok(store) => Arc::new(Mutex::new(store)),
         Err(error) => {
             eprintln!("bloomd: cannot open encrypted store: {error}");
@@ -284,7 +289,7 @@ async fn main() -> ExitCode {
         let service = service.clone();
         let generations = generations.clone();
         let engine_config = engine_config.clone();
-        let sink = sink.clone();
+        // Move the sender into the recovery task so persistence sees EOF when it ends.
         move || {
             let generation = generations.fetch_add(1, Ordering::SeqCst) + 1;
             let _ = service.readiness().begin(generation);
@@ -435,6 +440,9 @@ impl RecoveryShutdown {
         }
     }
 }
+
+#[cfg(test)]
+mod shutdown_tests;
 
 fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
     if path.is_dir() {
