@@ -55,14 +55,21 @@ clone has no SDK; install it once into the checkout:
 - **The OpenBubbles Flatpak**, which supplies the engine library and the existing
 engine state.
 
-Resolve the sidecar dependencies once with
-`(cd ext/bloom-engine-sidecar/dart && dart pub get)`.
+Resolve the sidecar dependencies from the repository root:
 
-From a checkout, `./scripts/bloom` builds and runs the optimized release profile,
-starts `bloomd` unless one is already answering on the socket, opens the TUI, and
-stops the daemon it started on exit. Pass `--debug` for the debug profile when
-backtraces or fast iteration matter; an already running daemon is reused. Daemon diagnostics go to
-`~/.local/share/bloom/bloomd.log`. Paths are discovered automatically; put
+```sh
+.dart-sdk/bin/dart pub get --directory ext/bloom-engine-sidecar/dart
+```
+
+If Dart 3.13.4 is already on `PATH`, you can use `dart` instead of the checkout SDK.
+
+`./scripts/bloom` builds the optimized release profile and runs its `bloom`
+launcher. Pass `--debug` for backtraces or faster builds. The launcher opens the
+TUI, reuses a listening daemon, and stops only a daemon it started. It allows up
+to 30 seconds for shutdown before force-stopping that daemon. Daemon diagnostics
+go to `~/.local/share/bloom/bloomd.log` by default. If an older checkout
+created the log directory with wider permissions, confirm that it is your
+own directory and not a symlink, then set its mode to `0700`. Put
 overrides in a trusted `.env` file at the repository root (`BLOOM_ENGINE_STATE`,
 `BLOOM_ENGINE_LIBRARY`, `BLOOM_ENGINE_SCRIPT`, `BLOOM_DART_EXECUTABLE`,
 `BLOOM_SOCKET_PATH`). Only paths belong there, never secrets: the file is sourced
@@ -73,14 +80,14 @@ as shell.
 From the repository root, install the commands and prepare their runtime:
 
 ```sh
-(cd ext/bloom-engine-sidecar/dart && dart pub get)
+.dart-sdk/bin/dart pub get --directory ext/bloom-engine-sidecar/dart
 export BLOOM_ENGINE_SCRIPT="$PWD/ext/bloom-engine-sidecar/dart/bin/bloom_engine.dart"
 cargo install --path apps/bloomd
 cargo install --path apps/bloom-tui   # installs both `bloom` and `bloom-tui`
 bloom
 ```
 
-The second command also installs the `bloom` launcher, which starts `bloomd` when
+Installing `apps/bloom-tui` also installs the `bloom` launcher, which starts `bloomd` when
 nothing is listening on the socket, opens the TUI, and stops only the daemon it
 started. A daemon that is already running is reused and left alone. If another
 TUI reuses this daemon, quitting its owning launcher also disconnects that TUI.
@@ -114,5 +121,6 @@ Tests:
 
 ```sh
 cargo test --workspace --all-targets
-cd ext/bloom-engine-sidecar/dart && dart pub get && dart test
+.dart-sdk/bin/dart pub get --directory ext/bloom-engine-sidecar/dart
+(cd ext/bloom-engine-sidecar/dart && ../../../.dart-sdk/bin/dart test)
 ```

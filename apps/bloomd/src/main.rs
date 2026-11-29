@@ -351,9 +351,9 @@ async fn run_daemon(config: DaemonConfig, secrets: &dyn SecretStore) -> ExitCode
         }
     }
 
+    // Let Listener::drop clean up its socket. Unlinking the path again could
+    // remove a successor that binds after that cleanup.
     drop(listener);
-    // Leave no stale socket behind for the next start to trip over.
-    let _ = std::fs::remove_file(&config.socket_path);
     let _ = cancel_tx.send(true);
     // The loop stops the current generation and drops its builder, so this is the
     // last sender and persistence observes end-of-stream. If the loop overruns its

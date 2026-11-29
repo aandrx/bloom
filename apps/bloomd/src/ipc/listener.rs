@@ -240,6 +240,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dropping_a_replaced_listener_keeps_the_live_successor_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("bloomd.sock");
+
+        let old = Listener::bind(&path).unwrap();
+        let old_identity = (old.socket_dev, old.socket_ino);
+        // The old path is externally replaced, as a restart or takeover would do.
+        fs::remove_file(&path).unwrap();
+        let successor = Listener::bind(&path).unwrap();
+        let successor_identity = (successor.socket_dev, successor.socket_ino);
+        assert_ne!(old_identity, successor_identity);
+
+        drop(old);
+
+        let meta = fs::symlink_metadata(&path).expect("the successor socket must survive");
+        assert!(meta.file_type().is_socket());
+        assert_eq!(
+            (meta.dev(), meta.ino()),
+            successor_identity,
+            "the successor inode must still be in place"
+        );
+        let _client = UnixStream::connect(&path)
+            .await
+            .expect("successor must remain connectable");
+        tokio::time::timeout(std::time::Duration::from_secs(2), successor.accept())
+            .await
+            .expect("successor must accept the client")
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn mode_and_same_uid_acceptance_and_duplicate_refusal() {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();

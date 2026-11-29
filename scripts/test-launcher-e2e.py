@@ -343,10 +343,9 @@ class CheckoutLauncherProfile(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         scripts = self.root / 'scripts'
         scripts.mkdir()
-        for name in ('bloom', 'bloom-probe'):
-            target = scripts / name
-            shutil.copy2(self.repo / 'scripts' / name, target)
-            target.chmod(0o755)
+        target = scripts / 'bloom'
+        shutil.copy2(self.repo / 'scripts/bloom', target)
+        target.chmod(0o755)
         (self.root / 'bin').mkdir()
         cargo = self.root / 'bin/cargo'
         cargo.write_text(
@@ -373,7 +372,15 @@ class CheckoutLauncherProfile(unittest.TestCase):
         path.write_text('#!/usr/bin/env python3\n' + body)
         path.chmod(0o755)
 
+    def install_launcher(self, profile):
+        # The checkout wrapper must exec the already-built installed-entry binary.
+        path = self.root / 'target' / profile / 'bloom'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(BINARY, path)
+        path.chmod(0o755)
+
     def install_profile(self, profile):
+        self.install_launcher(profile)
         self.stub(profile, 'bloomd', (
             'import os, signal, socket\n'
             'from pathlib import Path\n'
@@ -394,6 +401,7 @@ class CheckoutLauncherProfile(unittest.TestCase):
         ))
 
     def install_wrong_profile(self, profile):
+        self.install_launcher(profile)
         for name in ('bloomd', 'bloom-tui'):
             self.stub(profile, name, (
                 'from pathlib import Path\n'
@@ -420,6 +428,18 @@ class CheckoutLauncherProfile(unittest.TestCase):
             os.kill(pid, signal.SIGKILL)
         except (ValueError, ProcessLookupError):
             pass
+
+    def wait_file(self, path, timeout=5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if path.exists() and path.stat().st_size:
+                return path
+            time.sleep(.02)
+        self.fail(f'{path.name} was not created')
+
+    def assert_pid_gone(self, pid):
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
 
     def test_release_flag_builds_and_runs_the_release_binaries(self):
         self.install_profile('release')
@@ -459,9 +479,90 @@ class CheckoutLauncherProfile(unittest.TestCase):
         self.addCleanup(listener.close)
         result = self.run_launcher('--release')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('reusing the existing daemon', result.stderr)
         self.assertEqual((self.root / 'tui.marker').read_text(), 'release')
         self.assertFalse((self.root / 'daemon.pid').exists())
+        self.assertFalse((self.root / 'state/bloom/bloomd.log').exists(),
+                         'reusing a daemon must not start or log another')
+        connection = socket.socket(socket.AF_UNIX)
+        self.addCleanup(connection.close)
+        connection.connect(self.env['BLOOM_SOCKET_PATH'])
+
+    def test_sources_env_and_adds_the_checkout_dart_sdk_to_path(self):
+        self.install_profile('release')
+        self.stub('release', 'bloom-tui', (
+            'import json, os\n'
+            'from pathlib import Path\n'
+            "Path('handoff.json').write_text(json.dumps({\n"
+            "    'marker': os.environ.get('BLOOM_TEST_MARKER'),\n"
+            "    'path': os.environ.get('PATH'),\n"
+            "    'socket': os.environ.get('BLOOM_SOCKET_PATH'),\n"
+            '}))\n'
+        ))
+        (self.root / '.env').write_text('BLOOM_TEST_MARKER=from-dotenv\n')
+        dart = self.root / '.dart-sdk/bin/dart'
+        dart.parent.mkdir(parents=True)
+        dart.write_text('#!/bin/sh\nexit 0\n')
+        dart.chmod(0o755)
+        # Supply only the commands the wrapper and fixture need, never a system Dart.
+        for name in ('dirname', 'python3'):
+            command = shutil.which(name)
+            self.assertIsNotNone(command)
+            (self.root / 'bin' / name).symlink_to(command)
+        self.env['PATH'] = str(self.root / 'bin')
+        self.env.pop('BLOOM_TEST_MARKER', None)
+
+        result = self.run_launcher('--release')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        handoff = json.loads((self.root / 'handoff.json').read_text())
+        self.assertEqual(handoff['marker'], 'from-dotenv')
+        self.assertEqual(handoff['socket'], self.env['BLOOM_SOCKET_PATH'])
+        self.assertEqual(handoff['path'].split(':')[0],
+                         str(self.root / '.dart-sdk/bin'))
+
+    def test_termination_during_startup_reaps_owned_daemon_and_never_starts_tui(self):
+        self.install_launcher('release')
+        self.stub('release', 'bloomd', (
+            'import os, signal, time\n'
+            'from pathlib import Path\n'
+            'def stop(signum, frame):\n'
+            "    Path('daemon.drained').write_text('yes')\n"
+            '    raise SystemExit(0)\n'
+            'signal.signal(signal.SIGTERM, stop)\n'
+            "Path('daemon.pid').write_text(str(os.getpid()))\n"
+            'time.sleep(60)\n'
+            'raise SystemExit(1)\n'
+        ))
+        self.stub('release', 'bloom-tui', (
+            'from pathlib import Path\n'
+            "Path('tui.marker').write_text('started')\n"
+        ))
+        child = subprocess.Popen(
+            [str(self.root / 'scripts/bloom'), '--release'],
+            cwd=self.root,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            self.wait_file(self.root / 'daemon.pid')
+            pid = int((self.root / 'daemon.pid').read_text())
+            # The fake daemon has not bound its socket yet.
+            self.assertFalse((self.root / 'daemon.sock').exists())
+            child.send_signal(signal.SIGTERM)
+            self.assertEqual(child.wait(timeout=10), 143)
+            self.assert_pid_gone(pid)
+            self.assertTrue((self.root / 'daemon.drained').exists())
+            self.assertFalse((self.root / 'tui.marker').exists(),
+                             'the TUI must not start after termination')
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            if child.stdout:
+                child.stdout.close()
+            if child.stderr:
+                child.stderr.close()
 
     def test_demo_flag_builds_the_demo_profile_and_hands_to_the_launcher(self):
         # The demo profile builds target/demo and execs the installed-style
