@@ -23,6 +23,8 @@ jobs:
         run: python3 scripts/test-third-party-notices.py
       - name: Refresh bindings helper
         run: python3 scripts/test-refresh-bindings.py
+      - name: Live recovery ownership preflight regressions (synthetic only)
+        run: python3 scripts/test-live-recovery-preflight.py
 
   rust:
     runs-on: ubuntu-24.04

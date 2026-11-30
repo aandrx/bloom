@@ -107,7 +107,9 @@ def open_owner():
             and "app.openbubbles.OpenBubbles" in argv
         ):
             return pid, command
-        if executable == "OpenBubbles" or "/app/" in argv[0]:
+        # Keep the sandbox fallback, but do not mistake an app directory in
+        # a host installation path for the Flatpak /app mount.
+        if argv[0].startswith("/app/"):
             return pid, command
     return None
 
