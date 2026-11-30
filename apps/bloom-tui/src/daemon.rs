@@ -15,6 +15,29 @@ use tokio::sync::{mpsc, watch};
 pub const HISTORY_LIMIT: u32 = 200;
 
 static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+
+fn next_session() -> u64 {
+    NEXT_SESSION.fetch_add(1, Ordering::SeqCst)
+}
+
+/// A forwarded event tagged with the connection session that produced it.
+/// Readiness is only meaningful for the session that fetched or received it, so
+/// the identity travels with the event instead of relying on status-channel
+/// ordering to decide which connection a packet belongs to.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionEvent {
+    pub session: u64,
+    pub event: EventKind,
+}
+
+/// A connection status tagged with the session that reported it. A late status
+/// from a retired session must not reset a newer connection's startup state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionStatus {
+    pub session: u64,
+    pub state: ConnectionState,
+}
 
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -213,37 +236,74 @@ pub async fn conversations(client: &BloomClient) -> Result<Vec<Conversation>, Cl
 pub async fn pump_session(
     client: &BloomClient,
     visible: watch::Receiver<SnapshotRequest>,
-    events: &mpsc::UnboundedSender<EventKind>,
+    events: &mpsc::UnboundedSender<SessionEvent>,
     snapshots: &mpsc::UnboundedSender<SnapshotNotice>,
-    status: &mpsc::UnboundedSender<ConnectionState>,
+    status: &mpsc::UnboundedSender<SessionStatus>,
 ) -> Result<(), ClientError> {
-    // Report authoritative readiness before the first local snapshot. The
-    // snapshot is still read independently: a daemon that is ready before this
-    // client connects must not bypass the client-side bootstrap barrier.
-    let readiness = client.readiness().await?;
-    let _ = events.send(EventKind::Readiness {
-        snapshot: readiness,
+    let session = next_session();
+    let result = async {
+        // Report authoritative readiness before the first local snapshot. The
+        // snapshot is still read independently: a daemon that is ready before this
+        // client connects must not bypass the client-side bootstrap barrier.
+        let readiness = client.readiness().await?;
+        let _ = events.send(SessionEvent {
+            session,
+            event: EventKind::Readiness {
+                snapshot: readiness,
+            },
+        });
+        run_session(
+            session,
+            client,
+            visible,
+            events,
+            snapshots,
+            status,
+            std::time::Duration::from_secs(5),
+        )
+        .await
+    }
+    .await;
+    let _ = status.send(SessionStatus {
+        session,
+        state: ConnectionState::Disconnected,
     });
-    pump_session_with_interval(
-        client,
-        visible,
-        events,
-        snapshots,
-        status,
-        std::time::Duration::from_secs(5),
-    )
-    .await
+    result
 }
 
 pub async fn pump_session_with_interval(
     client: &BloomClient,
-    mut visible: watch::Receiver<SnapshotRequest>,
-    events: &mpsc::UnboundedSender<EventKind>,
+    visible: watch::Receiver<SnapshotRequest>,
+    events: &mpsc::UnboundedSender<SessionEvent>,
     snapshots: &mpsc::UnboundedSender<SnapshotNotice>,
-    status: &mpsc::UnboundedSender<ConnectionState>,
+    status: &mpsc::UnboundedSender<SessionStatus>,
     interval: std::time::Duration,
 ) -> Result<(), ClientError> {
-    let _ = status.send(ConnectionState::Connecting);
+    let session = next_session();
+    let result = run_session(
+        session, client, visible, events, snapshots, status, interval,
+    )
+    .await;
+    let _ = status.send(SessionStatus {
+        session,
+        state: ConnectionState::Disconnected,
+    });
+    result
+}
+
+async fn run_session(
+    session: u64,
+    client: &BloomClient,
+    mut visible: watch::Receiver<SnapshotRequest>,
+    events: &mpsc::UnboundedSender<SessionEvent>,
+    snapshots: &mpsc::UnboundedSender<SnapshotNotice>,
+    status: &mpsc::UnboundedSender<SessionStatus>,
+    interval: std::time::Duration,
+) -> Result<(), ClientError> {
+    let _ = status.send(SessionStatus {
+        session,
+        state: ConnectionState::Connecting,
+    });
     // Read and drop the watch borrow before awaiting: a guard held across an await
     // point would make this future non-Send.
     let requested = {
@@ -258,7 +318,10 @@ pub async fn pump_session_with_interval(
     let _ = snapshots.send(SnapshotNotice::Completed(initial));
 
     let mut stream = client.subscribe().await?;
-    let _ = status.send(ConnectionState::Connected);
+    let _ = status.send(SessionStatus {
+        session,
+        state: ConnectionState::Connected,
+    });
 
     // History reconciliation must not block the live subscription reader while
     // IPC is waiting on the store. Run one bounded snapshot at a time separately.
@@ -301,7 +364,13 @@ pub async fn pump_session_with_interval(
         tokio::select! {
             event = stream.next() => match event {
                 Ok(event) => {
-                    if events.send(event.event).is_err() {
+                    if events
+                        .send(SessionEvent {
+                            session,
+                            event: event.event,
+                        })
+                        .is_err()
+                    {
                         break Ok(());
                     }
                 }

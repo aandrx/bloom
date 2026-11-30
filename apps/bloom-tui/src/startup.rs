@@ -109,6 +109,13 @@ pub struct StartupState {
     /// Connection epoch. A lost connection retires every retry token issued on
     /// the old one, so a reply from a retired connection is inert.
     connection_epoch: u64,
+    /// The connection session whose readiness and status are current. Events and
+    /// statuses arrive on separate channels, so the session identity orders a
+    /// reset without assuming which channel the scheduler drained first.
+    session: u64,
+    /// The current session has reported Disconnected. Its late readiness packet
+    /// is retired even before the replacement session's first packet arrives.
+    session_closed: bool,
 }
 
 impl Default for StartupState {
@@ -150,6 +157,8 @@ impl StartupState {
             bootstrap_in_flight: None,
             bootstrap_replacement_used: false,
             connection_epoch: 0,
+            session: 0,
+            session_closed: false,
         }
     }
 
@@ -183,6 +192,8 @@ impl StartupState {
             bootstrap_in_flight: None,
             bootstrap_replacement_used: false,
             connection_epoch: 0,
+            session: 0,
+            session_closed: false,
         }
     }
 
@@ -291,6 +302,20 @@ impl StartupState {
         self.connected = connected;
     }
 
+    /// Apply a connection status tagged with the session that reported it. A
+    /// status from a retired session cannot reset or close a newer one. Returns
+    /// whether the status belongs to the current session.
+    pub fn observe_session_connection(&mut self, session: u64, state: ConnectionState) -> bool {
+        if !self.admit_session(session) {
+            return false;
+        }
+        self.observe_connection(state);
+        if state == ConnectionState::Disconnected {
+            self.session_closed = true;
+        }
+        true
+    }
+
     pub fn observe_readiness(&mut self, snapshot: ReadinessSnapshot) {
         if snapshot.revision < self.readiness.revision {
             return;
@@ -322,6 +347,46 @@ impl StartupState {
         self.schedule_bootstrap();
         // A manual sync or routine readiness transition must not eject an
         // already-open session. Admission is closed separately by can_send.
+    }
+
+    /// Apply a readiness packet tagged with the session that delivered it. A
+    /// packet from a retired session is inert, while the first packet from a
+    /// newer session retires the previous revision sequence before applying. That
+    /// keeps a restarted daemon's lower revisions observable and prevents a
+    /// queued higher revision from the old session from poisoning the new gate.
+    pub fn observe_session_readiness(&mut self, session: u64, snapshot: ReadinessSnapshot) {
+        if !self.admit_session(session) {
+            return;
+        }
+        self.observe_readiness(snapshot);
+    }
+
+    fn admit_session(&mut self, session: u64) -> bool {
+        if session < self.session {
+            return false;
+        }
+        if session == self.session {
+            return !self.session_closed;
+        }
+        self.retire_session(session);
+        true
+    }
+
+    fn retire_session(&mut self, session: u64) {
+        self.session = session;
+        self.session_closed = false;
+        // Only the new session's own Connected status may reopen admission. A
+        // readiness packet can reach the client before that status arrives.
+        self.connected = false;
+        self.connection_epoch = self.connection_epoch.wrapping_add(1);
+        self.opened = false;
+        self.snapshot_ready = false;
+        self.draft_ready = false;
+        self.draft_owner = None;
+        self.invalidate_bootstrap();
+        self.bootstrap_readiness = None;
+        self.readiness = Self::empty_readiness();
+        self.failure = None;
     }
 
     /// Test-only compatibility for surfaces that predate the bootstrap ticket.
@@ -959,6 +1024,30 @@ mod tests {
             startup.can_confirm(),
             "new daemon revision must be accepted"
         );
+    }
+
+    #[test]
+    fn replacement_readiness_does_not_inherit_the_retired_connection() {
+        let mut startup = StartupState::loading();
+        assert!(startup.observe_session_connection(1, ConnectionState::Connected));
+        let ready = snapshot(ReadinessPhase::Ready, Some(ReadinessOutcome::Complete));
+        startup.observe_session_readiness(2, ready);
+        complete_bootstrap(&mut startup);
+        startup.observe_draft_ready(None);
+        assert!(!startup.observe_session_connection(1, ConnectionState::Disconnected));
+        assert!(
+            !startup.can_confirm(),
+            "session 2 has not reported Connected"
+        );
+        assert!(!startup.confirm_open());
+        assert!(!startup.can_send());
+
+        assert!(startup.observe_session_connection(2, ConnectionState::Connecting));
+        assert!(!startup.can_confirm());
+        assert!(startup.observe_session_connection(2, ConnectionState::Connected));
+        assert!(startup.can_confirm());
+        assert!(startup.confirm_open());
+        assert!(startup.can_send());
     }
 
     #[test]

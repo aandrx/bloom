@@ -511,7 +511,7 @@ async fn main() -> Result<()> {
     }
     app.apply_read_positions(&read_positions);
 
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<EventKind>();
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<daemon::SessionEvent>();
     let (snapshot_tx, mut snapshot_rx) = mpsc::unbounded_channel::<SnapshotNotice>();
     let (snapshot_fail_tx, mut snapshot_fail_rx) = mpsc::unbounded_channel::<ActivityToken>();
     let (bootstrap_fail_tx, mut bootstrap_fail_rx) = mpsc::unbounded_channel::<BootstrapTicket>();
@@ -521,7 +521,7 @@ async fn main() -> Result<()> {
         bloom_tui::startup::RetryToken,
         Result<ReadinessSnapshot, ClientError>,
     )>();
-    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<ConnectionState>();
+    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<daemon::SessionStatus>();
     let (send_tx, mut send_rx) = mpsc::unbounded_channel::<(
         u64,
         Option<bloom_domain::ConversationId>,
@@ -571,7 +571,6 @@ async fn main() -> Result<()> {
                     Ok(()) => delay = FIRST_RETRY,
                     Err(_) => {
                         diagnostics::record("connection state=disconnected");
-                        let _ = status_tx.send(ConnectionState::Disconnected);
                         tokio::time::sleep(delay).await;
                         delay = (delay * 2).min(MAX_RETRY);
                     }
@@ -824,22 +823,28 @@ async fn main() -> Result<()> {
                 app.set_conversations(conversations);
                 redraw.request();
             },
-            Some(state) = status_rx.recv() => {
-                app.connection = state.label().to_owned();
-                app.observe_startup_connection(state);
+            Some(status) = status_rx.recv() => {
+                let state = status.state;
+                if app.observe_startup_session_connection(status.session, state) {
+                    app.connection = state.label().to_owned();
+                    if state == ConnectionState::Connected && resnapshot_on_connect {
+                        // The reconnect's initial snapshot carries the old epoch's
+                        // token, so ask for one fresh local read under the new epoch.
+                        resnapshot_on_connect = false;
+                        let request = app.prepare_snapshot_request();
+                        let _ = visible_tx.send(request);
+                    }
+                }
                 if state == ConnectionState::Disconnected {
+                    // Even a status from an already-retired session means the client
+                    // lost a connection, so the next admission still re-snapshots.
                     resnapshot_on_connect = true;
-                } else if state == ConnectionState::Connected && resnapshot_on_connect {
-                    // The reconnect's initial snapshot carries the old epoch's
-                    // token, so ask for one fresh local read under the new epoch.
-                    resnapshot_on_connect = false;
-                    let request = app.prepare_snapshot_request();
-                    let _ = visible_tx.send(request);
                 }
                 redraw.request();
                 if app.is_animating() { next_animation = tokio::time::Instant::now() + Duration::from_millis(33); }
             }
-            Some(event) = event_rx.recv() => {
+            Some(delivery) = event_rx.recv() => {
+                let daemon::SessionEvent { session, event } = delivery;
                 let received_at = std::time::Instant::now();
                 let push_sequence = match &event {
                     EventKind::Message { push_sequence, .. } => *push_sequence,
@@ -853,7 +858,7 @@ async fn main() -> Result<()> {
                         | EventKind::Delivery { .. }
                         | EventKind::ConversationsChanged
                 );
-                app.apply_event(event);
+                app.apply_session_event(session, event);
                 if demo_mode {
                     // Session events carry the engine's state; the demo label stays
                     // visible for the whole session instead.

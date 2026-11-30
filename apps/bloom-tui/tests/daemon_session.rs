@@ -13,8 +13,8 @@ use bloom_ipc::{
 use bloom_tui::{
     app::App,
     daemon::{
-        pump_session, pump_session_with_interval, snapshot, ConnectionState, Snapshot,
-        SnapshotNotice, SnapshotRequest,
+        pump_session, pump_session_with_interval, snapshot, ConnectionState, SessionEvent,
+        SessionStatus, Snapshot, SnapshotNotice, SnapshotRequest,
     },
     startup::StartupState,
 };
@@ -570,12 +570,12 @@ impl Drop for FakeDaemon {
 }
 
 async fn wait_for_status(
-    receiver: &mut mpsc::UnboundedReceiver<ConnectionState>,
+    receiver: &mut mpsc::UnboundedReceiver<SessionStatus>,
     expected: ConnectionState,
 ) {
     loop {
         match tokio::time::timeout(Duration::from_secs(5), receiver.recv()).await {
-            Ok(Some(state)) if state == expected => return,
+            Ok(Some(status)) if status.state == expected => return,
             Ok(Some(_)) => continue,
             Ok(None) => panic!("status channel closed before reaching {expected:?}"),
             Err(_) => panic!("status {expected:?} was never reported"),
@@ -782,9 +782,9 @@ async fn selected_thread_catches_up_from_store_even_without_an_inbound_event() {
     let daemon = FakeDaemon::start(false);
     let client = bloom_ipc::client::BloomClient::new(daemon.socket());
     let (visible_tx, visible_rx) = watch::channel::<SnapshotRequest>(SnapshotRequest::default());
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<EventKind>();
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<SessionEvent>();
     let (snapshot_tx, mut snapshot_rx) = mpsc::unbounded_channel::<SnapshotNotice>();
-    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<ConnectionState>();
+    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<SessionStatus>();
     let session = tokio::spawn(async move {
         pump_session_with_interval(
             &client,
@@ -841,9 +841,9 @@ async fn live_events_are_not_blocked_by_a_slow_history_reconciliation() {
     let daemon = FakeDaemon::start(false);
     let client = bloom_ipc::client::BloomClient::new(daemon.socket());
     let (visible_tx, visible_rx) = watch::channel::<SnapshotRequest>(SnapshotRequest::default());
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<EventKind>();
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<SessionEvent>();
     let (snapshot_tx, mut snapshot_rx) = mpsc::unbounded_channel::<SnapshotNotice>();
-    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<ConnectionState>();
+    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<SessionStatus>();
     let session = tokio::spawn(async move {
         pump_session_with_interval(
             &client,
@@ -882,7 +882,7 @@ async fn live_events_are_not_blocked_by_a_slow_history_reconciliation() {
         .await
         .expect("history read must not block live subscription")
         .expect("event channel open");
-    assert!(matches!(delivered, EventKind::Message { message, .. }
+    assert!(matches!(delivered.event, EventKind::Message { message, .. }
         if message.parts() == [MessagePart::Text("live stays immediate".into())]));
     session.abort();
 }
@@ -896,9 +896,9 @@ async fn watch_coalescing_never_starts_a_discarded_selection() {
     daemon.set_conversations(vec![first.clone(), second.clone(), third.clone()]);
     let client = bloom_ipc::client::BloomClient::new(daemon.socket());
     let (visible_tx, visible_rx) = watch::channel::<SnapshotRequest>(SnapshotRequest::default());
-    let (event_tx, _event_rx) = mpsc::unbounded_channel::<EventKind>();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel::<SessionEvent>();
     let (snapshot_tx, mut snapshot_rx) = mpsc::unbounded_channel::<SnapshotNotice>();
-    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<ConnectionState>();
+    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<SessionStatus>();
     let session = tokio::spawn(async move {
         pump_session_with_interval(
             &client,
@@ -974,9 +974,9 @@ async fn watch_coalescing_a_b_a_uses_distinct_tokens() {
     daemon.set_conversations(vec![first.clone(), second.clone()]);
     let client = bloom_ipc::client::BloomClient::new(daemon.socket());
     let (visible_tx, visible_rx) = watch::channel::<SnapshotRequest>(SnapshotRequest::default());
-    let (event_tx, _event_rx) = mpsc::unbounded_channel::<EventKind>();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel::<SessionEvent>();
     let (snapshot_tx, mut snapshot_rx) = mpsc::unbounded_channel::<SnapshotNotice>();
-    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<ConnectionState>();
+    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<SessionStatus>();
     let session = tokio::spawn(async move {
         pump_session_with_interval(
             &client,
@@ -1042,9 +1042,9 @@ async fn started_selection_failure_is_cleaned_up_by_disconnect() {
     let daemon = FakeDaemon::start(false);
     let client = bloom_ipc::client::BloomClient::new(daemon.socket());
     let (visible_tx, visible_rx) = watch::channel::<SnapshotRequest>(SnapshotRequest::default());
-    let (event_tx, _event_rx) = mpsc::unbounded_channel::<EventKind>();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel::<SessionEvent>();
     let (snapshot_tx, mut snapshot_rx) = mpsc::unbounded_channel::<SnapshotNotice>();
-    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<ConnectionState>();
+    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<SessionStatus>();
     let session = tokio::spawn(async move {
         pump_session_with_interval(
             &client,
@@ -1089,12 +1089,12 @@ async fn a_second_tui_completes_its_own_readiness_and_snapshot() {
     let client_b = bloom_ipc::client::BloomClient::new(daemon.socket());
     let (_visible_a, visible_a) = watch::channel::<SnapshotRequest>(SnapshotRequest::default());
     let (_visible_b, visible_b) = watch::channel::<SnapshotRequest>(SnapshotRequest::default());
-    let (events_a, mut event_a) = mpsc::unbounded_channel::<EventKind>();
-    let (events_b, mut event_b) = mpsc::unbounded_channel::<EventKind>();
+    let (events_a, mut event_a) = mpsc::unbounded_channel::<SessionEvent>();
+    let (events_b, mut event_b) = mpsc::unbounded_channel::<SessionEvent>();
     let (snapshots_a, mut snapshot_a) = mpsc::unbounded_channel::<SnapshotNotice>();
     let (snapshots_b, mut snapshot_b) = mpsc::unbounded_channel::<SnapshotNotice>();
-    let (status_tx_a, mut status_a) = mpsc::unbounded_channel::<ConnectionState>();
-    let (status_tx_b, mut status_b) = mpsc::unbounded_channel::<ConnectionState>();
+    let (status_tx_a, mut status_a) = mpsc::unbounded_channel::<SessionStatus>();
+    let (status_tx_b, mut status_b) = mpsc::unbounded_channel::<SessionStatus>();
     let session_a = tokio::spawn(async move {
         pump_session(&client_a, visible_a, &events_a, &snapshots_a, &status_tx_a).await
     });
@@ -1103,12 +1103,14 @@ async fn a_second_tui_completes_its_own_readiness_and_snapshot() {
     });
 
     let readiness_a = loop {
-        if let EventKind::Readiness { snapshot } = event_a.recv().await.unwrap() {
+        let delivery = event_a.recv().await.unwrap();
+        if let EventKind::Readiness { snapshot } = delivery.event {
             break snapshot;
         }
     };
     let readiness_b = loop {
-        if let EventKind::Readiness { snapshot } = event_b.recv().await.unwrap() {
+        let delivery = event_b.recv().await.unwrap();
+        if let EventKind::Readiness { snapshot } = delivery.event {
             break snapshot;
         }
     };
@@ -1171,9 +1173,9 @@ async fn startup_readiness_is_reported_before_the_client_snapshot() {
     let client = bloom_ipc::client::BloomClient::new(daemon.socket());
 
     let (_visible_tx, visible_rx) = watch::channel::<SnapshotRequest>(SnapshotRequest::default());
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<EventKind>();
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<SessionEvent>();
     let (snapshot_tx, mut snapshot_rx) = mpsc::unbounded_channel::<SnapshotNotice>();
-    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<ConnectionState>();
+    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<SessionStatus>();
     let session = {
         let client = client.clone();
         tokio::spawn(async move {
@@ -1185,8 +1187,11 @@ async fn startup_readiness_is_reported_before_the_client_snapshot() {
         .await
         .expect("readiness event arrives")
         .expect("event channel open");
-    let EventKind::Readiness {
-        snapshot: readiness,
+    let SessionEvent {
+        session: readiness_session,
+        event: EventKind::Readiness {
+            snapshot: readiness,
+        },
     } = readiness
     else {
         panic!("expected readiness before the first snapshot");
@@ -1198,8 +1203,8 @@ async fn startup_readiness_is_reported_before_the_client_snapshot() {
         startup: StartupState::loading(),
         ..Default::default()
     };
-    app.observe_startup_connection(ConnectionState::Connected);
-    app.observe_startup_readiness(readiness);
+    app.observe_startup_session_connection(readiness_session, ConnectionState::Connected);
+    app.observe_startup_session_readiness(readiness_session, readiness);
     app.apply_snapshot(initial);
     assert!(
         !app.startup.snapshot_ready(),
@@ -1212,6 +1217,79 @@ async fn startup_readiness_is_reported_before_the_client_snapshot() {
     assert!(app.open_bloom());
     assert!(app.startup.opened());
     session.abort();
+}
+
+#[tokio::test]
+async fn retired_readiness_after_disconnect_cannot_poison_the_replacement_session() {
+    let daemon = FakeDaemon::start(false);
+    let client = bloom_ipc::client::BloomClient::new(daemon.socket());
+    let chat = conversation("draft-owner@example.com", 20);
+    daemon.set_conversations(vec![chat.clone()]);
+    let mut app = App {
+        startup: StartupState::loading(),
+        ..Default::default()
+    };
+    app.set_conversations(vec![chat.clone()]);
+    app.select(Some(chat.id.clone()));
+    app.draft = "literal /body draft".into();
+    app.draft_cursor = 7;
+    app.pasted_body = true;
+    let owner = app.active_draft_owner.clone();
+
+    // The retired session's Ready revision was queued but main consumed its
+    // disconnect status first. A restarted daemon begins again at revision 1.
+    let retired = 1;
+    let replacement = 2;
+    assert!(app.observe_startup_session_connection(retired, ConnectionState::Disconnected));
+    app.apply_session_event(
+        retired,
+        EventKind::Readiness {
+            snapshot: readiness(ReadinessPhase::Ready, Some(ReadinessOutcome::Complete), 9),
+        },
+    );
+    assert!(
+        app.begin_bootstrap_snapshot_request().is_none(),
+        "a retired readiness packet must not schedule the replacement bootstrap"
+    );
+    assert!(!app.startup.can_confirm());
+    assert!(!app.outbound_allowed());
+    assert_eq!(app.draft, "literal /body draft");
+    assert!(app.pasted_body);
+
+    assert!(app.observe_startup_session_connection(replacement, ConnectionState::Connected));
+    app.apply_session_event(
+        replacement,
+        EventKind::Readiness {
+            snapshot: readiness(ReadinessPhase::Recovering, None, 1),
+        },
+    );
+    assert!(!app.startup.can_confirm());
+    assert!(
+        app.begin_bootstrap_snapshot_request().is_none(),
+        "recovery is not ready metadata"
+    );
+    app.apply_session_event(
+        replacement,
+        EventKind::Readiness {
+            snapshot: readiness(ReadinessPhase::Ready, Some(ReadinessOutcome::Complete), 2),
+        },
+    );
+    let request = app
+        .begin_bootstrap_snapshot_request()
+        .expect("the replacement session's Ready schedules its own bootstrap");
+    let bootstrap = snapshot(&client, request)
+        .await
+        .expect("the replacement bootstrap read succeeds");
+    app.apply_snapshot(bootstrap);
+    app.observe_startup_draft_ready();
+    assert!(app.startup.can_confirm());
+    assert!(app.open_bloom());
+    assert!(app.outbound_allowed());
+
+    assert_eq!(app.draft, "literal /body draft");
+    assert_eq!(app.draft_cursor, 7);
+    assert!(app.pasted_body);
+    assert_eq!(app.active_draft_owner, owner);
 }
 
 #[tokio::test]
@@ -1375,9 +1453,9 @@ async fn session_snapshots_events_and_resyncs_the_selected_thread() {
     let client = bloom_ipc::client::BloomClient::new(daemon.socket());
 
     let (visible_tx, visible_rx) = watch::channel::<SnapshotRequest>(SnapshotRequest::default());
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<EventKind>();
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<SessionEvent>();
     let (snapshot_tx, mut snapshot_rx) = mpsc::unbounded_channel::<SnapshotNotice>();
-    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<ConnectionState>();
+    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<SessionStatus>();
 
     let session = {
         let client = client.clone();
@@ -1414,8 +1492,8 @@ async fn session_snapshots_events_and_resyncs_the_selected_thread() {
     let event = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let event = event_rx.recv().await.expect("event channel open");
-            if !matches!(event, EventKind::Readiness { .. }) {
-                break event;
+            if !matches!(event.event, EventKind::Readiness { .. }) {
+                break event.event;
             }
         }
     })
@@ -1450,9 +1528,9 @@ async fn a_lost_subscription_surfaces_as_an_error_so_the_caller_can_reconnect() 
     let client = bloom_ipc::client::BloomClient::new(daemon.socket());
 
     let (_visible_tx, visible_rx) = watch::channel::<SnapshotRequest>(SnapshotRequest::default());
-    let (event_tx, _event_rx) = mpsc::unbounded_channel::<EventKind>();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel::<SessionEvent>();
     let (snapshot_tx, mut snapshot_rx) = mpsc::unbounded_channel::<SnapshotNotice>();
-    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<ConnectionState>();
+    let (status_tx, mut status_rx) = mpsc::unbounded_channel::<SessionStatus>();
 
     let session = {
         let client = client.clone();

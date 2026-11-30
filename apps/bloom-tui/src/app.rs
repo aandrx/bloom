@@ -894,6 +894,20 @@ impl App {
         self.startup.observe_connection(state);
     }
 
+    /// Apply a connection status tagged with the session that reported it. A
+    /// retired session's late status cannot reset the replacement session.
+    pub fn observe_startup_session_connection(
+        &mut self,
+        session: u64,
+        state: ConnectionState,
+    ) -> bool {
+        if !self.startup.observe_session_connection(session, state) {
+            return false;
+        }
+        self.observe_connection_state(state);
+        true
+    }
+
     fn next_activity_token(&mut self) -> crate::daemon::ActivityToken {
         self.next_activity_request = self.next_activity_request.wrapping_add(1);
         crate::daemon::ActivityToken {
@@ -1136,6 +1150,14 @@ impl App {
 
     pub fn observe_startup_readiness(&mut self, snapshot: bloom_ipc::ReadinessSnapshot) {
         self.startup.observe_readiness(snapshot);
+    }
+
+    pub fn observe_startup_session_readiness(
+        &mut self,
+        session: u64,
+        snapshot: bloom_ipc::ReadinessSnapshot,
+    ) {
+        self.startup.observe_session_readiness(session, snapshot);
     }
 
     /// Test-only compatibility for surfaces that predate the bootstrap ticket.
@@ -6274,6 +6296,19 @@ impl App {
             EventKind::Readiness { .. } => {}
         }
         self.resolve_completed_start();
+    }
+
+    /// Apply an event tagged with the session that delivered it. Readiness is
+    /// scoped to that session so a queued packet from a retired connection cannot
+    /// drive the replacement bootstrap. Other events keep their normal meaning.
+    pub fn apply_session_event(&mut self, session: u64, event: EventKind) {
+        match event {
+            EventKind::Readiness { snapshot } => {
+                self.startup.observe_session_readiness(session, snapshot);
+                self.resolve_completed_start();
+            }
+            event => self.apply_event(event),
+        }
     }
 
     pub fn upsert(&mut self, id: ConversationId, message: Message) {
