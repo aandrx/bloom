@@ -27,16 +27,31 @@ const SOCKET_ENV: &str = "BLOOMD_SIGTERM_SOCKET";
 const STORE_ENV: &str = "BLOOMD_SIGTERM_STORE";
 const FAKE_ENV: &str = "BLOOMD_SIGTERM_FAKE";
 const FAKE_PID_ENV: &str = "BLOOMD_SIGTERM_FAKE_PID";
+const PAUSE_KEY_LOOKUP_ENV: &str = "BLOOMD_SIGTERM_PAUSE_KEY_LOOKUP";
 const FIXTURE_KEY: [u8; 32] = [0x5a; 32];
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// Deterministic in-memory key so no OS keychain is consulted or written.
-struct FixtureSecrets;
+/// Deterministic key, with an optional barrier in the worker's startup lookup.
+#[derive(Default)]
+struct FixtureSecrets {
+    pause_key_lookup: Option<PathBuf>,
+}
 
 impl SecretStore for FixtureSecrets {
     fn get(&self, _key: &str) -> Result<Option<Vec<u8>>, SecretStoreError> {
+        if let Some(root) = &self.pause_key_lookup {
+            fs::write(root.join("key-lookup-started"), [])
+                .map_err(|_| SecretStoreError::BackendUnavailable)?;
+            let deadline = Instant::now() + STARTUP_TIMEOUT;
+            while !root.join("resume-key-lookup").exists() {
+                if Instant::now() >= deadline {
+                    return Err(SecretStoreError::BackendUnavailable);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         Ok(Some(FIXTURE_KEY.to_vec()))
     }
 
@@ -69,7 +84,10 @@ async fn sigterm_child_worker() {
     };
     // This is the same normal-run body as production, including its real signal
     // handling; only the configuration and secret source are synthetic.
-    let code = run_daemon(config, &FixtureSecrets).await;
+    let secrets = FixtureSecrets {
+        pause_key_lookup: std::env::var_os(PAUSE_KEY_LOOKUP_ENV).map(PathBuf::from),
+    };
+    let code = run_daemon(config, &secrets).await;
     assert_eq!(
         code,
         ExitCode::SUCCESS,
@@ -106,6 +124,145 @@ fn process_exists(pid: u32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
+/// A termination signal delivered while another select branch wins must stay
+/// queued for the reused receiver.
+///
+/// This is the serve-loop shape: the signal wait is dropped when a successful
+/// accept is handled. Recreating the signal streams per iteration loses the
+/// notification, and the daemon would never observe the SIGTERM it was sent.
+#[cfg(unix)]
+#[tokio::test]
+async fn queued_termination_signal_survives_a_losing_select_branch() {
+    let mut signals = TerminationSignals::install().expect("install termination signals");
+    for (number, expected) in [(libc::SIGTERM, "SIGTERM"), (libc::SIGINT, "SIGINT")] {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut witness = signal(SignalKind::from_raw(number)).expect("install witness");
+        // The ready branch stands in for a completed accept, dropping the wait
+        // future. The witness proves dispatch before the next iteration polls.
+        tokio::select! {
+            _ = std::future::ready(()) => {
+                if unsafe { libc::kill(libc::getpid(), number) } != 0 {
+                    panic!("sending signal {number} to the test process failed");
+                }
+                tokio::time::timeout(Duration::from_secs(5), witness.recv())
+                    .await
+                    .expect("runtime must dispatch the signal")
+                    .expect("witness stream must remain open");
+            }
+            signal = signals.recv() => panic!("received {signal} before it was sent"),
+        }
+        let signal = tokio::time::timeout(Duration::from_secs(5), signals.recv())
+            .await
+            .unwrap_or_else(|_| panic!("queued {expected} was lost"));
+        assert_eq!(signal, expected);
+    }
+}
+
+/// A termination signal during startup stays pending for the normal drain.
+///
+/// The parent sends SIGTERM while the fixture secret lookup is blocked, before
+/// listener bind and engine startup. Releasing the lookup lets the daemon finish
+/// startup, drain, and exit without needing another signal.
+#[tokio::test]
+async fn sigterm_during_startup_is_pending_for_the_normal_drain() {
+    let dir = tempfile::tempdir().expect("temporary root");
+    let root = dir.path().to_path_buf();
+    let socket_path = root.join("run/bloomd.sock");
+    let store_path = root.join("data/store.db");
+    let fake_path = root.join("fake_engine.sh");
+    let fake_pid_path = root.join("fake_engine.pid");
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(root.join("data"))
+            .expect("private store directory");
+    }
+    write_fake_sidecar(&fake_path).expect("fake sidecar");
+
+    let exe = std::env::current_exe().expect("test executable path");
+    let mut child = Command::new(exe)
+        .args([
+            "--exact",
+            "shutdown_tests::sigterm_child_worker",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env(CHILD_ENV, "1")
+        .env(ROOT_ENV, &root)
+        .env(SOCKET_ENV, &socket_path)
+        .env(STORE_ENV, &store_path)
+        .env(FAKE_ENV, &fake_path)
+        .env(FAKE_PID_ENV, &fake_pid_path)
+        .env(PAUSE_KEY_LOOKUP_ENV, &root)
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn daemon worker");
+    let daemon_pid = child.id().expect("daemon worker pid");
+
+    let probe = async {
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        while !root.join("key-lookup-started").exists() {
+            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+                return Err(format!("daemon exited before SIGTERM: {status}"));
+            }
+            if Instant::now() >= deadline {
+                return Err("daemon did not reach the blocked key lookup".to_owned());
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if socket_path.exists() || fake_pid_path.exists() {
+            return Err("daemon passed the startup barrier prematurely".to_owned());
+        }
+        if unsafe { libc::kill(daemon_pid as libc::pid_t, libc::SIGTERM) } != 0 {
+            return Err("sending SIGTERM to the daemon failed".to_owned());
+        }
+        if let Ok(status) = tokio::time::timeout(Duration::from_millis(100), child.wait()).await {
+            return Err(format!(
+                "daemon exited before releasing startup: {status:?}"
+            ));
+        }
+        fs::write(root.join("resume-key-lookup"), []).map_err(|error| error.to_string())?;
+
+        let status = match tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await {
+            Ok(Ok(status)) => status,
+            Ok(Err(error)) => return Err(format!("waiting for the daemon failed: {error}")),
+            Err(_) => return Err("daemon did not exit after early SIGTERM".to_owned()),
+        };
+        if !status.success() {
+            return Err(format!("daemon exited with {status} after early SIGTERM"));
+        }
+        if socket_path.exists() {
+            return Err("daemon left its socket behind".to_owned());
+        }
+        let sidecar_pid = fs::read_to_string(&fake_pid_path)
+            .map_err(|error| error.to_string())?
+            .trim()
+            .parse()
+            .map_err(|_| "fake sidecar pid file is invalid".to_owned())?;
+        if process_exists(sidecar_pid) {
+            return Err(format!(
+                "fake sidecar pid {sidecar_pid} still exists after daemon exit"
+            ));
+        }
+        if !find_persisted_final_message(&store_path)? {
+            return Err("final synthetic message was not persisted".to_owned());
+        }
+        Ok(())
+    }
+    .await;
+
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+    if let Err(message) = probe {
+        panic!("{message}");
+    }
+}
+
 async fn wait_for_ready(
     child: &mut tokio::process::Child,
     socket: &Path,
@@ -136,8 +293,8 @@ async fn wait_for_ready(
 }
 
 fn find_persisted_final_message(path: &Path) -> Result<bool, String> {
-    let store =
-        EncryptedStore::open(path, &FixtureSecrets).map_err(|error| format!("{error:?}"))?;
+    let store = EncryptedStore::open(path, &FixtureSecrets::default())
+        .map_err(|error| format!("{error:?}"))?;
     let conversations = store::list_conversations(&store).map_err(|error| format!("{error:?}"))?;
     for conversation in conversations {
         let history =

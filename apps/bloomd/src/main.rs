@@ -153,32 +153,63 @@ fn run_demo_daemon(context: DemoContext) -> DemoDispatch {
     }
 }
 
-/// Name the signal that ended the run, so the log says how the daemon stopped.
+/// Termination signals installed once for the whole daemon run.
 ///
 /// The launcher stops the daemon with SIGTERM on exit, so handling only Ctrl+C
 /// would take the ungraceful path on every normal shutdown: no drain, and no
 /// record of why it stopped.
+///
+/// The streams are installed before normal startup side effects and reused for
+/// every wait. Creating them per select iteration would drop a notification that
+/// arrives while another branch wins: the signal handler stays installed, but the
+/// discarded receiver takes the queued notification with it, so a SIGTERM sent
+/// during a successful accept would never be seen. Reusing a cancel-safe receiver
+/// keeps that notification pending for the next iteration. Installing the
+/// handlers early also keeps a signal that arrives during startup pending for the
+/// normal drain instead of taking the default abrupt-kill disposition.
 #[cfg(unix)]
-async fn termination_signal() -> &'static str {
-    use tokio::signal::unix::{signal, SignalKind};
-    let mut terminate = match signal(SignalKind::terminate()) {
-        Ok(stream) => stream,
-        // If the SIGTERM stream cannot be installed, Ctrl+C still stops the daemon.
-        Err(_) => {
-            let _ = tokio::signal::ctrl_c().await;
-            return "SIGINT";
+struct TerminationSignals {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl TerminationSignals {
+    /// Install the handlers. Failing closed is explicit: without a handler the
+    /// default disposition would kill the daemon without draining.
+    fn install() -> std::io::Result<Self> {
+        use tokio::signal::unix::{signal, SignalKind};
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+
+    /// Wait for the next termination signal, naming it for the log.
+    ///
+    /// Both receives are cancel safe, so dropping this future keeps any queued
+    /// notification in the retained streams.
+    async fn recv(&mut self) -> &'static str {
+        tokio::select! {
+            _ = self.interrupt.recv() => "SIGINT",
+            _ = self.terminate.recv() => "SIGTERM",
         }
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => "SIGINT",
-        _ = terminate.recv() => "SIGTERM",
     }
 }
 
 #[cfg(not(unix))]
-async fn termination_signal() -> &'static str {
-    let _ = tokio::signal::ctrl_c().await;
-    "SIGINT"
+struct TerminationSignals;
+
+#[cfg(not(unix))]
+impl TerminationSignals {
+    fn install() -> std::io::Result<Self> {
+        Ok(Self)
+    }
+
+    async fn recv(&mut self) -> &'static str {
+        let _ = tokio::signal::ctrl_c().await;
+        "SIGINT"
+    }
 }
 
 #[tokio::main]
@@ -221,6 +252,16 @@ async fn main() -> ExitCode {
 
 /// Run normal startup and serve until a termination signal, then drain.
 async fn run_daemon(config: DaemonConfig, secrets: &dyn SecretStore) -> ExitCode {
+    // Install termination handling before any startup side effect so an early
+    // signal stays pending for the normal drain rather than killing the daemon.
+    let mut signals = match TerminationSignals::install() {
+        Ok(signals) => signals,
+        Err(error) => {
+            eprintln!("bloomd: cannot install termination signal handling: {error}");
+            return ExitCode::from(2);
+        }
+    };
+
     if let Some(parent) = config.socket_path.parent() {
         if let Err(error) = create_private_dir(parent) {
             eprintln!("bloomd: cannot prepare socket directory: {error}");
@@ -344,7 +385,7 @@ async fn run_daemon(config: DaemonConfig, secrets: &dyn SecretStore) -> ExitCode
                 }
                 Err(_) => continue,
             },
-            signal = termination_signal() => {
+            signal = signals.recv() => {
                 eprintln!("bloomd: termination signal received ({signal})");
                 break;
             }
