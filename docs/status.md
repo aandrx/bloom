@@ -16,7 +16,7 @@
 - Authoritative daemon readiness over IPC v10: a revisioned snapshot and matching event expose the required-startup-refresh phase, and the daemon rejects text sends, new chats and attachment sends before preparation, upload or store mutation while the gate is closed. This gate is local startup state, not delivery, archive or remote-account proof.
 - Coalesced redraw scheduling, responsive identity/status priority and neutral selection surfaces. A four-entry session-only transcript layout cache and visible-line painting avoid repeated whole-history work during warm switching; cold or changed large histories and IPC refresh remain separate costs.
 - Installed `bloom` command with sibling/PATH companions, owned-child cleanup, reused-daemon preservation, bounded drain and terminal restoration. Cargo installs binaries only; the sidecar/Dart/engine/registration remain external runtime prerequisites.
-- Generation-scoped engine recovery after a successful start: old generations drain and join before bounded replacement, crash-loop budgets reset only after a 60-second stable window, and uncertain sends are never replayed. A synthetic real-child test proves replacement. One authorized live probe killed the real sidecar child; the old PID was reaped, a different child appeared after 0.42 s, and its session became active. Message transfer, repeated recovery, daemon restart, renewal and ABI remain unverified.
+- Generation-scoped engine recovery after a successful start: old generations drain and join before bounded replacement, crash-loop budgets reset only after a 60-second stable window, and uncertain sends are never replayed. A synthetic real-child test proves replacement. One authorized live probe killed the real sidecar child; the old PID was reaped, a different child appeared after 0.42 s, and its session became active. Message transfer, repeated recovery, renewal and ABI remain unverified.
 - Inbound built-in reactions map to typed events, update only a stored target's reaction list, fan out through the existing update event, survive fixture history/context/restart, and render as sorted aggregate counts in the real TUI PTY. Outbound reaction capability remains false and no send operation exists.
 - Inbound edits and unsends preserve engine part identity in the encrypted store, require target/sender/conversation/part/timestamp evidence, apply in one transaction, and reject ambiguous legacy rows rather than guessing. An edit replaces only its evidenced part group with nonempty text; a whole-body unsend retains content and reactions. Display is truthful and PTY-proven at 100/44/24 columns. Partial multipart unsend and edits after unsend are explicitly unsupported.
 - Outbound attachment send over IPC v9: `/attach <absolute path>` validates one local file (absolute, regular, non-symlink, no `.`/`..`, 1 to 25 MiB), uploads it through the sidecar with inferred MIME/UTI, sends one attachment part, records one outbound stored part, and reports a timeout as uncertain without retry. Rust, Dart and real-TUI PTY coverage pass; a live engine upload of a 33-byte file completed, but the engine rejected the only safe self-pair send with `no_valid_targets`; remote delivery, echo/dedupe and limits remain unverified and need a named third-party target.
@@ -38,6 +38,12 @@
 | Future GUI/transport | GPUI not started; independent registration blocked at Gate 0; Matrix remains an excluded proof |
 
 ## Evidence
+
+### Live daemon restart
+
+On 2026-11-30, one authorized live daemon restart reached `Ready` with an active engine and a complete startup refresh in 14.06 s. The first daemon exited with code 0 after `SIGTERM`, and its sidecar and socket were gone before the successor started. The successor reopened the same isolated encrypted store and loaded the exact synthetic draft and revision. Both daemons shut down cleanly, and the test removed the temporary store and keyring. No message was sent, and delivery was not tested.
+
+### CI and synthetic checks
 
 [Check Bloom run `46394816432`](https://github.com/aandrx/bloom/actions/runs/46394816432) passed all three jobs (Rust, Dart sidecar, source guard) on `main` at `4c1666a` (daemon signal handling, TUI reconnect readiness scoping, staged doctor smoke) on 2026-11-30. The run did not use a live engine or account.
 
