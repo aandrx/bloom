@@ -39,7 +39,9 @@
 
 ## Evidence
 
-[Check Bloom run `46231001300`](https://github.com/aandrx/bloom/actions/runs/46231001300) passed all three jobs (Rust, Dart sidecar, source guard) on `main` at `c239543`. The run did not use a live engine or account.
+[Check Bloom run `46394816432`](https://github.com/aandrx/bloom/actions/runs/46394816432) passed all three jobs (Rust, Dart sidecar, source guard) on `main` at `4c1666a` (daemon signal handling, TUI reconnect readiness scoping, staged doctor smoke) on 2026-11-30. The run did not use a live engine or account.
+
+Historical: [Check Bloom run `46231001300`](https://github.com/aandrx/bloom/actions/runs/46231001300) passed all three jobs on `main` at `c239543`.
 
 Historical: [Check Bloom run `46187913820`](https://github.com/aandrx/bloom/actions/runs/46187913820) passed on `main` at `5c12783` (registration lock) on 2026-11-28. The Rust, Dart sidecar, and source guard jobs all passed. The run did not use a live engine or account.
 
