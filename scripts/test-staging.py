@@ -11,6 +11,10 @@ import tempfile
 import unittest
 
 SOURCE_SCRIPT = Path(__file__).resolve().parent / 'stage-prefix'
+# Opt-in: a prebuilt real launcher enables the staged-prefix `--doctor` smoke.
+# The staging unit tests above need no build and no launcher.
+LAUNCHER_ENV = 'BLOOM_STAGING_LAUNCHER'
+LAUNCHER = os.environ.get(LAUNCHER_ENV, '').strip()
 
 
 class StagingTests(unittest.TestCase):
@@ -254,6 +258,111 @@ class StagingTests(unittest.TestCase):
                 self.assertFalse(value.startswith('/'), value)
 
         walk(json.loads(text))
+
+    def make_doctor_root(self, root):
+        """Private directories and fixtures for one staged-prefix doctor run."""
+        for name in ('home', 'data', 'state', 'config', 'runtime', 'path', 'cwd'):
+            directory = root / 'env' / name
+            directory.mkdir(parents=True, exist_ok=True)
+            directory.chmod(0o700)
+        library = root / 'external' / 'librust_lib_bluebubbles.so'
+        library.parent.mkdir(parents=True, exist_ok=True)
+        library.write_bytes(b'synthetic engine library fixture\n')
+        state = root / 'external' / 'engine-state'
+        state.mkdir(parents=True, exist_ok=True)
+        state.chmod(0o700)
+        marker = root / 'executed-markers'
+        dart = root / 'external' / 'dart'
+        dart.write_text(f'#!/bin/sh\nprintf "%s\\n" "$0" >> "{marker}"\n')
+        dart.chmod(0o755)
+        env_root = root / 'env'
+        store = root / 'store' / 'store.db'
+        socket = env_root / 'runtime' / 'daemon.sock'
+        env = {
+            'HOME': str(env_root / 'home'),
+            'XDG_DATA_HOME': str(env_root / 'data'),
+            'XDG_STATE_HOME': str(env_root / 'state'),
+            'XDG_CONFIG_HOME': str(env_root / 'config'),
+            'XDG_RUNTIME_DIR': str(env_root / 'runtime'),
+            # No system PATH: companions must resolve as staged siblings, and
+            # the optional `flatpak info` probe must not reach the host.
+            'PATH': str(env_root / 'path'),
+            'LC_ALL': 'C',
+            'TZ': 'UTC',
+            'BLOOM_ENGINE_LIBRARY': str(library),
+            'BLOOM_ENGINE_STATE': str(state),
+            'BLOOM_DART_EXECUTABLE': str(dart),
+            'BLOOM_STORE_PATH': str(store),
+            'BLOOM_SOCKET_PATH': str(socket),
+        }
+        return env, marker, store, socket, env_root / 'cwd'
+
+    def write_companion(self, path, marker):
+        path.write_text(f'#!/bin/sh\nprintf "%s\\n" "$0" >> "{marker}"\nexit 0\n')
+        path.chmod(0o755)
+
+    def run_doctor(self, executable, env, cwd):
+        return subprocess.run([str(executable), '--doctor'], capture_output=True,
+                              text=True, env=env, cwd=str(cwd), timeout=120)
+
+    @unittest.skipUnless(LAUNCHER, f'{LAUNCHER_ENV} is not set; skipping the '
+                                   'staged-prefix doctor smoke')
+    def test_staged_prefix_doctor_smoke(self):
+        launcher = Path(LAUNCHER).expanduser().resolve()
+        self.assertTrue(launcher.is_file(),
+                        f'{LAUNCHER_ENV} is not a file: {launcher}')
+        self.assertTrue(os.access(launcher, os.X_OK),
+                        f'{LAUNCHER_ENV} is not executable: {launcher}')
+        self.make_sidecar()
+        smoke = self.root / 'smoke'
+        bin_dir = smoke / 'build-bin'
+        bin_dir.mkdir(parents=True)
+        shutil.copy2(launcher, bin_dir / 'bloom')
+        (bin_dir / 'bloom').chmod(0o755)
+        env, marker, store, socket, cwd = self.make_doctor_root(smoke)
+        # Companions are marker-writing fakes: `--doctor` must only stat them.
+        for name in ('bloom-tui', 'bloomd'):
+            self.write_companion(bin_dir / name, marker)
+        prefix = smoke / 'prefix'
+        staged = self.run_script('--bin-dir', str(bin_dir),
+                                 '--prefix', str(prefix),
+                                 '--with-sidecar')
+        self.assertEqual(staged.returncode, 0, staged.stderr)
+        executable = prefix / 'bin' / 'bloom'
+        self.assertEqual(executable.read_bytes(), launcher.read_bytes())
+        sidecar = prefix / 'share' / 'bloom' / 'engine' / 'bin' / 'bloom_engine.dart'
+        self.assertTrue(sidecar.is_file())
+        # Two identical runs prove the smoke is repeatable and leaves no state.
+        for _ in range(2):
+            result = self.run_doctor(executable, env, cwd)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn('FAIL', result.stdout)
+            for name in ('bloom-tui', 'bloomd'):
+                self.assertIn(f'ok   companion {name}: '
+                              f'{prefix / "bin" / name} (next to the launcher)',
+                              result.stdout)
+            self.assertIn(f'ok   sidecar script: {sidecar} (installed prefix)',
+                          result.stdout)
+            self.assertIn('ok   engine library: ', result.stdout)
+            self.assertIn('ok   engine state: ', result.stdout)
+            self.assertIn('ok   dart executable: ', result.stdout)
+            self.assertIn(f'ok   socket path: {socket} (BLOOM_SOCKET_PATH)',
+                          result.stdout)
+            self.assertIn('ok   store path: ', result.stdout)
+            self.assertFalse(marker.exists(),
+                             'a companion or the Dart fixture was executed')
+            self.assertFalse(store.exists(), 'doctor created the store')
+            self.assertFalse(store.parent.exists(), 'doctor created the store dir')
+            self.assertFalse(socket.exists(), 'doctor created the socket')
+
+        (prefix / 'bin' / 'bloomd').unlink()
+        failed = self.run_doctor(executable, env, cwd)
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertIn('FAIL companion bloomd: not found', failed.stdout)
+        self.assertFalse(marker.exists(),
+                         'a companion or the Dart fixture was executed')
+        self.assertFalse(store.exists(), 'doctor created the store')
+        self.assertFalse(socket.exists(), 'doctor created the socket')
 
     def test_usage_errors_exit_two(self):
         cases = [

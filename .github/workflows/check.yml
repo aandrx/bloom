@@ -57,6 +57,9 @@ jobs:
           "$RUNNER_TEMP/bloom-e2e/bin/python" scripts/test-tui-input-e2e.py
           "$RUNNER_TEMP/bloom-e2e/bin/python" scripts/test-tui-messaging-e2e.py
           "$RUNNER_TEMP/bloom-e2e/bin/python" scripts/test-tui-reading-e2e.py
+          # Staged-prefix `bloom --doctor` smoke against the freshly built
+          # launcher, with synthetic companions and no real engine.
+          BLOOM_STAGING_LAUNCHER="$GITHUB_WORKSPACE/target/debug/bloom" python3 scripts/test-staging.py
         env:
           TZ: UTC
       - name: TUI tests under a second timezone
