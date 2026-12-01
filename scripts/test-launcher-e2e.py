@@ -14,12 +14,13 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-# Prefer the release launcher, which is the supported default; CI still builds debug.
-BINARY = next(
-    (path for path in (ROOT / 'target/release/bloom', ROOT / 'target/debug/bloom')
-     if path.is_file()),
-    ROOT / 'target/debug/bloom',
-)
+# Match the documented build and CI by default. Never silently pick a stale
+# binary from a different profile.
+BINARY = Path(os.environ.get('BLOOM_TEST_LAUNCHER', ROOT / 'target/debug/bloom')).resolve()
+# Allow scheduling margin over the 20s startup and 30s shutdown budgets in
+# apps/bloom-tui/src/launcher.rs. Start the drain wait only after SIGTERM.
+STARTUP_WAIT = 25
+DRAIN_WAIT = 35
 
 
 class LauncherFlows(unittest.TestCase):
@@ -65,12 +66,14 @@ class LauncherFlows(unittest.TestCase):
     def daemon(self, startup_delay=0, drain=0):
         self.stub('bloomd', f'''import signal, socket, time
 from pathlib import Path
-Path('daemon.pid').write_text(str(os.getpid()))
 def stop(signum, frame):
+    Path('draining').write_text('yes')
     time.sleep({drain})
     Path('drained').write_text('yes')
     raise SystemExit(0)
 signal.signal(signal.SIGTERM, stop)
+# Publish the PID only after the graceful termination handler is ready.
+Path('daemon.pid').write_text(str(os.getpid()))
 time.sleep({startup_delay})
 server = socket.socket(socket.AF_UNIX)
 server.bind(os.environ['BLOOM_SOCKET_PATH'])
@@ -87,8 +90,8 @@ while True:
         self.children.append(child)
         return child
 
-    def wait_file(self, name):
-        deadline = time.monotonic() + 5
+    def wait_file(self, name, timeout=5):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             path = self.root / name
             if path.exists() and path.stat().st_size:
@@ -107,6 +110,7 @@ while True:
         self.wait_file('daemon.pid')
         child.send_signal(signal.SIGTERM)
         self.assertEqual(child.wait(timeout=5), 143)
+        self.assertEqual((self.root / 'drained').read_text(), 'yes')
         self.assert_gone('daemon.pid')
         self.assertFalse((self.root / 'tui.pid').exists())
 
@@ -156,10 +160,13 @@ while True:
             os.close(slave)
 
     def test_daemon_gets_more_than_ten_seconds_to_drain(self):
-        self.daemon(drain=11)
+        # Both phases are within the launcher budgets, but together they
+        # exceed the old 18-second whole-launch test deadline.
+        self.daemon(startup_delay=8, drain=11)
         self.stub('bloom-tui', 'raise SystemExit(0)')
         child = self.launch()
-        self.assertEqual(child.wait(timeout=18), 0)
+        self.wait_file('draining', timeout=STARTUP_WAIT)
+        self.assertEqual(child.wait(timeout=DRAIN_WAIT), 0)
         self.assertEqual((self.root / 'drained').read_text(), 'yes')
         self.assert_gone('daemon.pid')
 

@@ -81,7 +81,7 @@ python3 -m venv /path/to/private/test-venv
 
 The optional `python scripts/benchmark-tui-switching.py` probe measures synthetic input-to-readable-state switching latency; `--body-repeat 100` stresses long messages, and `--columns 44` covers narrow navigation. It reports timings, not a CI wall-clock gate; deterministic cache/output tests guard regressions.
 
-The scripts use `target/debug/bloom-tui` and `target/debug/bloom`, so rebuild binaries after source changes; tests alone can leave the executable fixtures stale. Linux is the documented/tested runtime. PTY tests need Python with pyte; the launcher suite includes `/proc`-based fixture cleanup. Dependencies require network access on first setup.
+The scripts use `target/debug/bloom-tui` and `target/debug/bloom` by default. Rebuild binaries after source changes; tests alone can leave the executables stale. To test a different freshly built launcher, set `BLOOM_TEST_LAUNCHER` to its path when running `scripts/test-launcher-e2e.py`. Linux is the documented/tested runtime. PTY tests need Python with pyte; the launcher suite includes `/proc`-based fixture cleanup. Dependencies require network access on first setup.
 
 Dart checks, from `ext/bloom-engine-sidecar/dart`:
 

@@ -54,7 +54,8 @@ jobs:
           cargo build -p bloom-tui
           python3 -m venv "$RUNNER_TEMP/bloom-e2e"
           "$RUNNER_TEMP/bloom-e2e/bin/pip" install pyte==0.8.2
-          "$RUNNER_TEMP/bloom-e2e/bin/python" scripts/test-launcher-e2e.py
+          BLOOM_TEST_LAUNCHER="$GITHUB_WORKSPACE/target/debug/bloom" \
+            "$RUNNER_TEMP/bloom-e2e/bin/python" scripts/test-launcher-e2e.py
           "$RUNNER_TEMP/bloom-e2e/bin/python" scripts/test-stateful-fake-daemon.py
           "$RUNNER_TEMP/bloom-e2e/bin/python" scripts/test-tui-input-e2e.py
           "$RUNNER_TEMP/bloom-e2e/bin/python" scripts/test-tui-messaging-e2e.py
