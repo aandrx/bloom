@@ -33,6 +33,7 @@ _OTHER_GRAPHEME_EXTEND |= frozenset({
     0x11930, 0x1193D, 0x11F41, 0x16FF0, 0x16FF1, 0x1D166, 0x1D16D,
 })
 LOCK = threading.RLock()
+SNAPSHOT_GATE = threading.Condition(LOCK)
 SUBS = set()
 WRITE_LOCKS = {}
 MY_HANDLE = {"kind": "email", "value": "me@example.invalid"}
@@ -517,9 +518,20 @@ def serve(client, args, state):
             try:
                 if op in ("draft_save", "draft_load", "draft_delete"):
                     response = handle_draft(state, args, op, body)
-                elif op == "fixture_append_message":
-                    # Test-only persistence without fanout. This proves that the
-                    # real TUI's periodic history reconciliation ran.
+                elif op == "fixture_gate_snapshots":
+                    held = body.get("held")
+                    if not isinstance(held, bool):
+                        response = {"result": "error", "error": "invalid_request"}
+                    else:
+                        with SNAPSHOT_GATE:
+                            args.hold_snapshots = held
+                            if not held:
+                                SNAPSHOT_GATE.notify_all()
+                        response = {"result": op}
+                elif op in ("fixture_append_message", "fixture_receive_message"):
+                    # The append fixture deliberately skips fanout so tests can
+                    # exercise reconciliation separately from live arrivals.
+                    broadcast = op == "fixture_receive_message"
                     cid = body.get("conversation_id", {})
                     text = body.get("text")
                     if (cid.get("transport") != "openbubbles"
@@ -530,6 +542,10 @@ def serve(client, args, state):
                         if candidate is None:
                             raise LookupError
                         now = int(time.time() * 1000)
+                        if broadcast:
+                            # Order rapid arrivals without relying on random IDs
+                            # to break timestamp ties.
+                            now = max(now, (candidate["last_message_at"] or 0) + 1)
                         sender = next(p["handle"] for p in candidate["participants"] if not p.get("is_me"))
                         message = {"id": {"transport": "openbubbles", "value": uuid.uuid4().hex},
                                    "conversation_id": candidate["id"], "remote_id": None, "sender": sender,
@@ -540,7 +556,9 @@ def serve(client, args, state):
                         candidate["preview"] = text
                         candidate["last_message_at"] = now
                         save(state, args.store)
-                    response = {"result": "fixture_append_message", "message_id": message["id"]}
+                    if broadcast:
+                        push_all({"event": "message", "conversation_id": cid, "message": message})
+                    response = {"result": op, "message_id": message["id"]}
                 elif op == "fetch_attachment":
                     token = body.get("token")
                     if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token):
@@ -675,6 +693,9 @@ def serve(client, args, state):
                     if op == "sync_conversations" and args.sync_delay:
                         time.sleep(args.sync_delay)
                     with LOCK:
+                        if op in ("list_conversations", "history"):
+                            # Wait without holding LOCK so fanout still works.
+                            SNAPSHOT_GATE.wait_for(lambda: not args.hold_snapshots)
                         if op == "list_conversations":
                             response = {"result": "conversations", "conversations": copy.deepcopy(state["conversations"])}
                         elif op == "history":
@@ -772,7 +793,7 @@ def main():
     args = parser.parse_args()
     if args.delay < 0:
         parser.error("--delay must be nonnegative")
-    args.used_send = args.used_start = False
+    args.used_send = args.used_start = args.hold_snapshots = False
     if os.path.exists(args.store):
         with open(args.store, encoding="utf-8") as stream:
             state = json.load(stream)

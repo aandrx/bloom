@@ -165,6 +165,31 @@ class Tests(unittest.TestCase):
         self.assertEqual(request(self.sock, "list_conversations")["conversations"][0]["preview"], "precise body\nsecond line")
         sub.close()
 
+    def test_incoming_fixture_fans_out_but_store_only_append_does_not(self):
+        conversation = identity("bob@example.invalid")
+        with self.subscriber() as sub:
+            stored = request(self.sock, "fixture_append_message",
+                             conversation_id=conversation, text="storage only")
+            self.assertEqual(stored["result"], "fixture_append_message")
+            arrivals = []
+            for text in ("first incoming fixture", "second incoming fixture"):
+                response = request(self.sock, "fixture_receive_message",
+                                   conversation_id=conversation, text=text)
+                self.assertEqual(response["result"], "fixture_receive_message")
+                event = recv(sub)["event"]
+                self.assertEqual(event["event"], "message")
+                self.assertEqual(event["conversation_id"], conversation)
+                message = event["message"]
+                self.assertEqual(message["id"], response["message_id"])
+                self.assertEqual(message["parts"], [{"type": "text", "value": text}])
+                self.assertFalse(message["from_me"])
+                arrivals.append(message)
+            history = request(self.sock, "history", conversation_id=conversation, limit=5)
+            self.assertEqual([m["id"] for m in history["messages"]],
+                             [stored["message_id"], *(m["id"] for m in arrivals)])
+            self.assertEqual(history["messages"][1:], arrivals)
+            self.assertLess(arrivals[0]["created_at"], arrivals[1]["created_at"])
+
     def test_reject_then_retry_and_unique_ids(self):
         self.stop()
         self.start("--reject-first-send")

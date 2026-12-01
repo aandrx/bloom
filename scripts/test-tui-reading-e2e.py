@@ -118,13 +118,15 @@ class ReadingFlows(unittest.TestCase):
     def text(self):
         return '\n'.join(self.screen.display)
 
-    def markers(self):
+    def transcript_text(self):
         # Exclude sidebar previews, header and composition. The divider is drawn
         # at the actual sidebar boundary; a full-width narrow layout has none.
         divider = self.screen.display[0].find('│')
         left = divider + 3 if divider >= 0 else 2
-        return re.findall(r'(?:READ|OLDER)_MARKER_\d+',
-                          '\n'.join(line[left:] for line in self.screen.display[2:-5]))
+        return '\n'.join(line[left:] for line in self.screen.display[2:-5])
+
+    def markers(self):
+        return re.findall(r'(?:READ|OLDER)_MARKER_\d+', self.transcript_text())
 
     def key(self, value):
         os.write(self.master, value)
@@ -139,24 +141,50 @@ class ReadingFlows(unittest.TestCase):
             (destination / (name + '.html')).write_text(H['SHOT']['to_html'](self.screen, self.width, self.height))
 
     def append_fixture_message(self, conversation_id, text):
-        return R['request'](str(self.fixture.socket_path), 'fixture_append_message',
-                            conversation_id=conversation_id, text=text)
+        response = R['request'](str(self.fixture.socket_path), 'fixture_append_message',
+                                conversation_id=conversation_id, text=text)
+        self.assertEqual(response['result'], 'fixture_append_message')
+
+    def receive_fixture_message(self, conversation_id, text):
+        response = R['request'](str(self.fixture.socket_path), 'fixture_receive_message',
+                                conversation_id=conversation_id, text=text)
+        self.assertEqual(response['result'], 'fixture_receive_message')
+
+    def sidebar_text(self):
+        return '\n'.join(line.partition('│')[0] for line in self.screen.display[1:])
+
+    def receive_unread_batch(self, prefix, count):
+        def hold_snapshots(held):
+            response = R['request'](str(self.fixture.socket_path),
+                                    'fixture_gate_snapshots', held=held)
+            self.assertEqual(response['result'], 'fixture_gate_snapshots')
+
+        # Hold list and history reads before inserting the batch, so the
+        # badge cannot come from a snapshot instead of the live events.
+        hold_snapshots(True)
+        try:
+            for index in range(count):
+                self.receive_fixture_message(BOB, f'{prefix}_{index:03d} synthetic unread')
+            badge = rf'\bBob · {count}\b'
+            self.wait_for(lambda: re.search(badge, self.sidebar_text()) is not None)
+        finally:
+            hold_snapshots(False)
 
     def test_unread_badge_open_reads_and_jump_to_first_unread(self):
         # Give Bob enough history that one page-up is a deliberate reading position
         # rather than a no-op on content that already fits.
         for index in range(24):
-            self.append_fixture_message(BOB, f'BOB_BASE_MARKER_{index:03d} synthetic history')
-        self.wait_for(lambda: 'BOB_BASE_MARKER_023' in self.text(), timeout=15)
-        self.key(b'\x02p')  # Ctrl+B p: Bob is newest after the fixture appends.
+            self.receive_fixture_message(BOB, f'BOB_BASE_MARKER_{index:03d} synthetic history')
+        # Incoming events move Bob to the top even before a list refresh
+        # replaces the stored sidebar preview.
+        self.wait_for(lambda: re.findall(r'\b(?:Bob|Alice)\b', self.sidebar_text())[:1] == ['Bob'])
+        self.key(b'\x02p')  # Ctrl+B p: Bob is newest after the fixture arrivals.
         self.wait_for(lambda: 'Bob' in self.screen.display[0])
-        self.wait_for(lambda: 'BOB_BASE_MARKER_023' in self.text())
+        self.wait_for(lambda: 'BOB_BASE_MARKER_023' in self.transcript_text())
         self.key(b'\x1b[5~')  # Read back so arriving messages stay unread.
+        self.wait_for(lambda: 'reading back' in self.text())
 
-        for index in range(3):
-            self.append_fixture_message(
-                BOB, f'UNREAD_MARKER_{index:03d} synthetic unread')
-        self.wait_for(lambda: 'UNREAD_MARKER_002' in self.text(), timeout=15)
+        self.receive_unread_batch('UNREAD_MARKER', 3)
         unread = [item for item in self.fixture.persisted()['messages']
                   if item['conversation_id'] == BOB
                   and item['parts'][0]['value'].startswith('UNREAD_MARKER_')]
@@ -191,18 +219,14 @@ class ReadingFlows(unittest.TestCase):
         self.artifact('unread-badge-cleared-after-open')
 
         # More than a viewport of unread rows makes first-unread navigation
-        # distinguishable from clamping to latest. Ignore sidebar previews.
+        # distinguishable from clamping to latest.
         self.key(b'\x1b[5~')
-        for index in range(40):
-            self.append_fixture_message(BOB, f'UNREAD2_MARKER_{index:03d} synthetic unread')
-        self.wait_for(lambda: 'UNREAD2_MARKER_039' in self.text(), timeout=15)
+        self.wait_for(lambda: 'reading back' in self.text())
+        self.receive_unread_batch('UNREAD2_MARKER', 40)
         self.key(b'/unread\r')
 
         def unread_transcript_markers():
-            divider = self.screen.display[0].find('│')
-            left = divider + 3 if divider >= 0 else 2
-            return re.findall(r'UNREAD2_MARKER_\d+', '\n'.join(
-                line[left:] for line in self.screen.display[2:-5]))
+            return re.findall(r'UNREAD2_MARKER_\d+', self.transcript_text())
 
         self.wait_for(lambda: unread_transcript_markers()[:1] == ['UNREAD2_MARKER_000'])
         self.assertNotIn('UNREAD2_MARKER_039', unread_transcript_markers())
@@ -221,12 +245,11 @@ class ReadingFlows(unittest.TestCase):
         self.artifact('reading-after-arrivals')
         self.assertEqual(self.markers()[0], anchor, 'live arrivals must not abandon the reading anchor')
         missed = 'READ_MARKER_063 stored without a live event'
-        R['request'](str(self.fixture.socket_path), 'fixture_append_message',
-                     conversation_id=CID, text=missed)
-        self.pump(.5)
-        self.assertNotIn('READ_MARKER_063', self.text(),
-                         'fixture message must not arrive through live fanout')
-        self.wait_for(lambda: 'READ_MARKER_063' in self.text(), timeout=15)
+        self.append_fixture_message(CID, missed)
+        # The fixture contract proves append does not broadcast. A poll can
+        # land immediately after append, so don't assert a quiet window.
+        # Allow the five-second poll interval plus the 30-second IPC budget.
+        self.wait_for(lambda: 'READ_MARKER_063' in self.text(), timeout=40)
         self.assertIn('READ_MARKER_063', self.text(),
                       'periodic stored-history reconciliation must fetch the missed message')
         self.assertEqual(self.markers()[0], anchor, 'stored-history reconciliation must preserve reading')
