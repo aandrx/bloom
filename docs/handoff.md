@@ -8,7 +8,7 @@ Bloom should be a trustworthy keyboard-first Linux messenger with its own restra
 
 The working route is a Rust TUI communicating with a local Rust daemon. The daemon owns an encrypted store and a headless Dart child that loads the user-installed OpenBubbles engine and reuses its registration. There is no Bloom-hosted messaging relay. This route is not independent Apple registration, a supported replacement for Apple's complete messaging feature set, or a standalone Cargo-only distribution.
 
-The TUI is the current client. Desktop/mobile previews are illustrative. A GPUI client is not built yet; its step 1, a renderer-neutral `bloom-client` core shared with the TUI, is active ([client-core plan](client-core-plan.md)). Direct registration and the excluded Matrix proof are not active implementation work. External engine licensing and version/ABI compatibility remain explicit boundaries.
+The TUI is the supported client. Desktop/mobile previews are illustrative. The renderer-neutral `bloom-client` core shared with the TUI landed in step 1, and step 2 is in progress: D (outbox state machine) and F (read-only `apps/bloom-gpui` skeleton in its own Cargo workspace) are committed, while E (wire `App` to the outbox) and G (GPUI sending and `bloom --gui`) remain ([client-core plan](client-core-plan.md)). The GPUI skeleton is not yet a supported client. Direct registration and the excluded Matrix proof are not active implementation work. External engine licensing and version/ABI compatibility remain explicit boundaries.
 
 ## Publication preparation
 
@@ -49,6 +49,8 @@ Inbound built-in reactions are mapped, persisted, fixture-preserved, and shown a
 | `apps/bloom-tui/src/ui.rs` | Palettes, responsive geometry, transcript, pickers and hitboxes |
 | `apps/bloom-tui/src/main.rs` | Terminal lifecycle, asynchronous input/events/results, redraw scheduling |
 | `crates/bloom-client/src/daemon.rs`, `startup.rs`, `drafts.rs` | IPC reconnect, subscription/snapshot ordering, local reconciliation, startup readiness and durable-draft coordination (renderer-neutral client core) |
+| `crates/bloom-client/src/outbox.rs` | Renderer-neutral send-attempt state machine, feedback, uncertainty, recovery and parked bodies |
+| `apps/bloom-gpui/` | Read-only GPUI skeleton in a separate Cargo workspace; explicit `--socket` only, not yet a supported client |
 | `apps/bloom-tui/src/launcher.rs`, `src/bin/bloom.rs` | Installed launcher and process ownership |
 | `crates/bloom-client/src/config.rs`, `diagnostics.rs`, `input.rs`; `apps/bloom-tui/src/input.rs` | Local preferences, bounded allowlisted diagnostics and renderer-neutral input events; the TUI converts crossterm events at its boundary |
 | `apps/bloomd/src/engine.rs` | Sidecar protocol, payload mapping, stream failure and child lifecycle |
@@ -123,6 +125,8 @@ The Git history and working tree are the source of truth, not a session summary.
 ## Next work
 
 The user explicitly deferred multi-service integration to focus on current-chat UI/UX, with high interaction/design standards informed by Herdr, Pi, Codex and Claude Code. [The active UI iteration](ux-polish-review.md) records fresh E2E reproductions, selected changes and acceptance evidence. Preserve draft/routing safety and do not add workspace/server scaffolding or connector refactors in this iteration.
+
+Client-core step 2 has D and F committed on `client-core-step-1` (2026-12-15): the core outbox state machine with unit tests, and the separate read-only `apps/bloom-gpui` workspace pinned to `gpui 0.2.2` and `libc 0.2.186`. E (TUI send path wiring) and G (GPUI sending plus `bloom --gui`) remain. No live account or engine was used.
 
 The [sidebar viewport follow-up](sidebar-scroll-plan.md) is implemented: wheel scrolls the sidebar instead of changing chats, a scrollbar shows position with track click/drag, every visible chat including the last row is clickable, selecting during new-chat composition parks the draft, and keyboard selection reveals the selected row. App/render tests and a real 24-chat PTY flow pass; no live account or engine was used.
 

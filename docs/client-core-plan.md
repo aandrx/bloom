@@ -1,6 +1,6 @@
 # Client core extraction (GPUI step 1)
 
-**Status: code complete for A, B and C; PTY suites still to run.** This is step 1 of the windowed-client route in
+**Status: step 1 A-C is code complete, and step 2 D and F have landed; E is next, then G. Step 1's actual-PTY suites still need a fresh run.** This is step 1 of the windowed-client route in
 [gpui-surface.md](gpui-surface.md). The sections below are written as issues,
 ready to post to the tracker; GitHub access was unavailable from the session
 that wrote them.
@@ -109,9 +109,14 @@ wrappers; no behaviour change; the epic gates pass.
 
 ---
 
-## Step 2 issues (not started)
+## Step 2 issues (in progress)
 
 Order: **D and F can run concurrently; E needs D; G needs E and F.**
+
+- [x] D: send-attempt state machine in the core
+- [ ] E: wire `App` to the outbox (after D)
+- [x] F: GPUI client skeleton (concurrent with D)
+- [ ] G: GPUI sending and launcher flag (after E and F)
 
 ### D: send-attempt state machine in the core
 
@@ -153,6 +158,32 @@ X11/Wayland development headers (the nono sandbox blocks `/usr/include`).
 Sends through the outbox with the same recipient ownership, readiness gating,
 blocked-chat refusal and uncertainty wording as the TUI; an opt-in
 `bloom --gui` launch path. Then step 3.
+
+### Result (D and F)
+
+D landed as `crates/bloom-client/src/outbox.rs` with the single `pub mod outbox;`
+line in `lib.rs`. It defines renderer-neutral `SendFailure`, `SendFeedback`,
+`SendPhase`, generic `Outbox<Owner, Origin>` state and parked/recovery records.
+Its 20 unit tests cover attempt allocation, single in-flight refusal, stale
+finish/receipt rejection, explicit uncertainty without retry, parked bodies
+until acknowledgment, immediate and deferred recovery, and accepted-receipt
+navigation. No Cargo or visibility changes were needed; `bloom-client` now has
+80 tests.
+
+F landed as `apps/bloom-gpui/`, a separate Cargo workspace pinned to
+`gpui = 0.2.2` and `libc = 0.2.186`, not a root workspace member. It requires an
+explicit `--socket` path (no default or discovery), connects read-only through
+`bloom_client::daemon`, bridges a Tokio worker thread to GPUI over channels, and
+renders the conversation list and selected transcript in the spike layout with
+a disabled composer. Its 11 tests cover argument parsing, model conversion,
+bridge failure, and a synthetic `scripts/stateful-fake-daemon.py` load using an
+isolated temporary socket and store; the fixture store is asserted unchanged.
+
+Verified on the integrated tree: workspace all-target tests, Tokyo-timezone TUI
+and client tests, strict workspace Clippy, formatting, source guard, and
+`cargo tree -p bloom-client -e normal` (no terminal or GUI dependencies); plus
+GPUI workspace check, 11 tests, strict Clippy, formatting and build. Actual-PTY
+suites for this step still need to run with E's send-path verification.
 
 ## Step 3 (before calling the GPUI client supported)
 
