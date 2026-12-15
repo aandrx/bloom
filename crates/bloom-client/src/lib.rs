@@ -12,5 +12,6 @@ pub mod daemon;
 pub mod diagnostics;
 pub mod drafts;
 pub mod input;
+pub mod outbox;
 pub mod startup;
 pub mod transcript;
