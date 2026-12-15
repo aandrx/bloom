@@ -168,6 +168,8 @@ def run_tui(
     keys: list[bytes],
     settle: float,
     startup_confirmation: bool = True,
+    confirmation_label: str = "Open Bloom",
+    confirmed_text: str = "Write a message",
 ) -> bytes:
     pid, master = pty.fork()
     if pid == 0:
@@ -201,15 +203,15 @@ def run_tui(
         confirm_deadline = time.time() + 5
         while time.time() < confirm_deadline:
             pump(0.1)
-            if "Open Bloom" in "\n".join(render(bytes(captured), cols, rows).display):
+            if confirmation_label in "\n".join(render(bytes(captured), cols, rows).display):
                 break
         # A readiness/draft update can land between the painted button and the
         # key. Retry the explicit confirmation until the normal composer appears.
         for _ in range(4):
             screen = "\n".join(render(bytes(captured), cols, rows).display)
-            if "Write a message" in screen:
+            if confirmed_text in screen:
                 break
-            if "Open Bloom" in screen:
+            if confirmation_label in screen:
                 os.write(master, b"\r")
             for _ in range(6):
                 pump(0.1)

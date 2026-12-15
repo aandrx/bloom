@@ -297,10 +297,11 @@ Future<void> main(List<String> arguments) async {
   );
 
   final syncFlight = SingleFlight<_SyncResult>();
+  final ownHandles = handles.toSet();
   Future<_SyncResult> runSync(
     upstream.ArcCloudMessagesClientDefaultAnisetteProvider client,
   ) =>
-      syncFlight.run(() => _syncChats(client));
+      syncFlight.run(() => _syncChats(client, ownHandles));
 
   if (config.syncChats) {
     final client = cloudMessagesClient;
@@ -416,18 +417,27 @@ Map<String, Object?>? conversationFromChat({
   required String chatIdentifier,
   required String? displayName,
   required List<String> participants,
+  int? style,
+  Set<String> ownHandles = const {},
 }) {
   final resolved = guid.trim().isNotEmpty ? guid.trim() : chatIdentifier.trim();
   if (resolved.isEmpty) return null;
   final title = (displayName ?? '').trim();
+  final members = participants
+      .map((uri) => uri.trim())
+      .where((uri) => uri.isNotEmpty)
+      .toList();
+  // OpenBubbles Chat.toCloud writes style 43 for groups and 45 for directs.
+  // Keep explicit groups even with partial membership. Override the legacy
+  // count for a direct only when exactly one listed address is not our own.
+  // Match the exact handles on the ready frame; never infer equivalent peers.
+  final verifiedDirect = style == 45 &&
+      members.where((uri) => !ownHandles.contains(uri)).length == 1;
   return <String, Object?>{
     'guid': resolved,
     'title': title.isEmpty ? null : title,
-    'participants': participants
-        .map((uri) => uri.trim())
-        .where((uri) => uri.isNotEmpty)
-        .toList(),
-    'is_group': participants.length > 2,
+    'participants': members,
+    'is_group': style == 43 || (participants.length > 2 && !verifiedDirect),
   };
 }
 
@@ -460,6 +470,7 @@ bool conversationSyncLimitReached({
 
 Future<_SyncResult> _syncChats(
   upstream.ArcCloudMessagesClientDefaultAnisetteProvider client,
+  Set<String> ownHandles,
 ) async {
   Uint8List? token;
   var pages = 0;
@@ -489,6 +500,8 @@ Future<_SyncResult> _syncChats(
           chatIdentifier: chat.chatIdentifier,
           displayName: chat.displayName,
           participants: chat.participants.map((p) => p.uri).toList(),
+          style: chat.style.toInt(),
+          ownHandles: ownHandles,
         );
         if (mapped == null) continue;
         if (!seen.add(mapped['guid']! as String)) continue;

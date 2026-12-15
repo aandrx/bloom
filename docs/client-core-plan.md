@@ -1,0 +1,179 @@
+# Client core extraction (GPUI step 1)
+
+**Status: code complete for A, B and C; PTY suites still to run.** This is step 1 of the windowed-client route in
+[gpui-surface.md](gpui-surface.md). The sections below are written as issues,
+ready to post to the tracker; GitHub access was unavailable from the session
+that wrote them.
+
+The terminal client stays supported. A windowed client becomes a second client
+of the same daemon. Both should share one renderer-neutral core, so recipient
+ownership, draft durability, readiness gating and honest failure wording are
+implemented once rather than re-derived per client.
+
+---
+
+## Epic: renderer-neutral client core (`bloom-client`)
+
+Create `crates/bloom-client` and move into it the client logic that does not
+depend on how a client draws or reads input. `apps/bloom-tui` re-exports the
+moved modules under their old paths, so its code and tests keep compiling
+unchanged and behaviour does not change.
+
+Scope of step 1:
+
+- [x] A: session and reading core (`daemon`, `startup`, `transcript`)
+- [x] B: drafts, preferences and diagnostics (`drafts`, `config`, `diagnostics`)
+- [x] C: renderer-neutral input events (`input`), used by `App` behind thin
+      crossterm wrappers
+
+Out of scope for step 1: moving `App` itself, extracting send/recovery state
+from `App`, the terminal-cell `composer` geometry, `launcher`/`open`, any GPUI
+code, and any IPC or behaviour change.
+
+Acceptance for the epic:
+
+- `cargo tree -p bloom-client -e normal` contains no `ratatui`, `crossterm` or
+  GUI toolkit.
+- Workspace all-target tests, Tokyo-timezone TUI tests, strict Clippy,
+  formatting and the source guard pass. Existing tests pass without edits
+  beyond import paths.
+- Synthetic fixture and actual-PTY suites pass against rebuilt binaries before
+  the epic is called done (the PTY suites need an environment with PTY access).
+
+### Result
+
+A, B and C were implemented concurrently in isolated copies and integrated by
+hand. `bloom-client` now holds `config`, `daemon`, `diagnostics`, `drafts`,
+`input`, `startup` and `transcript`; `apps/bloom-tui` re-exports the moved
+modules under their old paths. The moves are byte-for-byte except
+`daemon::next_revision` (now `pub`) and four `SendFailure` assertions that moved
+from `diagnostics` into `apps/bloom-tui/tests/send_failure_reasons.rs`.
+`App::handle_key` and `App::handle_mouse` keep their signatures as one-line
+wrappers over `handle_key_input` and `handle_mouse_input`; outside those
+wrappers and its tests, `app.rs` no longer names crossterm types. The client
+crate has no `ratatui`, `crossterm` or GUI dependency.
+
+Verified with synthetic checks only: workspace all-target tests (928, up from
+918 by the converter, input-helper and relocated tests), Tokyo-timezone TUI and
+client tests, strict Clippy, formatting, the source guard with the moves staged
+as renames, and the stateful fake-daemon fixture suite. The actual-PTY input,
+messaging, reading and launcher suites have not run: the session that did the
+work could not open PTYs.
+
+---
+
+## A: session and reading core
+
+Move `apps/bloom-tui/src/{daemon,startup,transcript}.rs` to
+`crates/bloom-client/src/`. `daemon` and `startup` depend on each other;
+`transcript` holds message/row reading anchors that any renderer can measure in
+its own row units.
+
+- Declare the modules in `bloom-client/src/lib.rs`; replace their `pub mod`
+  lines in `bloom-tui/src/lib.rs` with `pub use bloom_client::{...}` re-exports.
+- Items the TUI uses across the crate boundary become `pub`, at least
+  `daemon::next_revision`. Do not widen anything else without need.
+- Module unit tests move with their modules and keep passing.
+
+Acceptance: no behaviour change; the epic gates pass.
+
+## B: drafts, preferences and diagnostics
+
+Move `apps/bloom-tui/src/{drafts,config,diagnostics}.rs` to
+`crates/bloom-client/src/`, with re-exports as in A.
+
+- `config` stores local preferences (nicknames, titles, hidden chats, theme,
+  read markers) that a windowed client also needs. Keep the file format,
+  location and private permissions identical.
+- One `diagnostics` test asserts through `bloom_tui::app::SendFailure`, which
+  stays in the TUI. Move that assertion to a TUI integration test rather than
+  making the core depend on the app.
+
+Acceptance: no behaviour or file-format change; the epic gates pass.
+
+## C: renderer-neutral input events
+
+Fill `crates/bloom-client/src/input.rs` with key and mouse types that carry
+everything `App` reads from crossterm events today (key code, modifiers, event
+kind, mouse kind/button and position). Add crossterm-to-neutral conversion in
+the TUI. `App::handle_key` and `App::handle_mouse` keep their current
+signatures as thin wrappers that convert and call input-neutral entry points,
+so existing callers and tests are unchanged.
+
+- Conversion is lossless for every field `App` uses; unknown keys map to an
+  explicit `Other`/unsupported variant rather than to a real key.
+- Unit tests cover the conversion of every key and mouse kind `App` handles.
+
+Acceptance: `App`'s dispatch logic matches only neutral types outside the
+wrappers; no behaviour change; the epic gates pass.
+
+---
+
+## Step 2 issues (not started)
+
+Order: **D and F can run concurrently; E needs D; G needs E and F.**
+
+### D: send-attempt state machine in the core
+
+New file `crates/bloom-client/src/outbox.rs` plus one `pub mod outbox;` line.
+No `app.rs` edits. A renderer-neutral, generic state machine
+(`Outbox<Owner, Origin>`; `Origin` stands in for the TUI's `Focus`, which must
+not enter the core): attempt allocation, at most one text send in flight,
+begin/finish/receipt correlated by attempt ID (stale results ignored), explicit
+uncertainty that is never retried automatically, the recovery record, and
+parked bodies kept until acknowledgment. Model it on `App::begin_send`,
+`finish_send`, `finish_send_receipt`, `mark_pending_send_uncertain`,
+`park_send_draft` and `RecoveryDraft`, `SendFeedback`, `SendFailure`.
+Acceptance: unit tests for every invariant above; epic gates pass.
+
+### E: wire `App` to the outbox (after D)
+
+Owns `apps/bloom-tui/src/app.rs`, `main.rs`, and the test lines that read
+`pending_send_attempt`, `recoverable_send`, `next_send_attempt`,
+`send_feedback` or parked sends (about 28 lines in `interaction.rs`,
+`input_safety.rs`, `ui_render.rs`, `daemon_session.rs`). Move `SendFailure`,
+`SendFeedback`, `SendPhase` into the core with re-exports. No behaviour change.
+Acceptance: epic gates plus all actual-PTY suites, since this is the send path.
+
+### F: GPUI client skeleton (concurrent with D)
+
+New `apps/bloom-gpui`, a **separate Cargo workspace** like `spike/gpui`, not a
+root workspace member: GPUI 0.2.2 needs `libc` 0.2.186 or older (its `xattr`
+uses `libc::ENOATTR`) while the root lock is on 0.2.189, and root CI must not
+need GUI system libraries. Path dependencies on `bloom-client`, `bloom-ipc` and
+`bloom-domain`. Read-only first: connect with `bloom_client::daemon` to a
+socket given explicitly, show the chat list and the selected transcript, using
+the spike's layout. Run tokio on a background thread and bridge to GPUI with
+channels. Test only against `scripts/stateful-fake-daemon.py` with an isolated
+socket directory; never the real daemon. Needs an environment with
+X11/Wayland development headers (the nono sandbox blocks `/usr/include`).
+
+### G: GPUI sending and launcher flag (after E and F)
+
+Sends through the outbox with the same recipient ownership, readiness gating,
+blocked-chat refusal and uncertainty wording as the TUI; an opt-in
+`bloom --gui` launch path. Then step 3.
+
+## Step 3 (before calling the GPUI client supported)
+
+Presented-frame timing, manual IME and selection validation, accessibility,
+comparison against `design/previews/gpui-*.png`, and packaging review.
+
+## Orchestrator runbook
+
+- **Base state:** step 1 and the earlier identity, readiness and styling work
+  are committed on branch `client-core-step-1` (2026-12-15). Start writer
+  worktrees from that branch, not from `main`.
+- **Ownership:** one writer per file; integrate `lib.rs`/`Cargo.toml` line
+  additions by hand. Review every diff yourself before merging; agent reports
+  are not verification.
+- **Gates (serialize them):** the AGENTS.md commands, plus
+  `TZ=Asia/Tokyo cargo test -p bloom-client` and
+  `cargo tree -p bloom-client -e normal` showing no `ratatui`, `crossterm` or
+  GUI crate. `scripts/check-sources` reads the git index, so stage file moves
+  (`git add -A crates/bloom-client apps/bloom-tui`) before running it.
+- **Sandbox limits seen in this environment:** no PTY devices (the Python PTY
+  suites cannot run), no `gh` config, no `/usr/include`, no shell heredocs.
+- **Safety:** AGENTS.md rules apply to every agent: no live `bloom`/`bloomd`,
+  synthetic fixtures and isolated sockets only, no state-changing git commands
+  by agents.

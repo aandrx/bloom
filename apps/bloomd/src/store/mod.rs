@@ -16,7 +16,10 @@ pub use drafts::{
     MAX_DRAFT_AGE_MS, MAX_DRAFT_BYTES, MAX_DRAFT_ROWS_PER_TRANSPORT,
 };
 pub(crate) use identity::direct_conversation_matches;
-pub use identity::{reconcile_direct_conversation, reconcile_stored_direct_conversations};
+pub use identity::{
+    identity_conflict_block_ids, identity_conflict_shape, reconcile_direct_conversation,
+    reconcile_stored_direct_conversations,
+};
 pub use ingest::{ingest_inbound, ingest_inbound_with_parts, ingest_message, update_delivery};
 pub use messages::{
     apply_edit, apply_unsend, get_message, history, history_before, message_context,
@@ -72,6 +75,26 @@ fn generate_key() -> Result<[u8; KEY_BYTES], StoreError> {
     }
 }
 
+/// Fixed diagnostic categories. Never carry chat identifiers or handles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdentityConflictKind {
+    IncomingGroup,
+    StoredGroup,
+    UnresolvedStoredRecipient,
+    DifferentDirectRecipient,
+}
+
+impl IdentityConflictKind {
+    fn description(self) -> &'static str {
+        match self {
+            Self::IncomingGroup => "incoming group matches stored direct",
+            Self::StoredGroup => "incoming direct matches stored group",
+            Self::UnresolvedStoredRecipient => "stored direct recipient is unresolved",
+            Self::DifferentDirectRecipient => "different direct recipient",
+        }
+    }
+}
+
 pub enum StoreError {
     Io(std::io::Error),
     Secret(SecretStoreError),
@@ -88,7 +111,7 @@ pub enum StoreError {
     Schema,
     InvalidDraft,
     MessageConversationMismatch,
-    IdentityConflict,
+    IdentityConflict(IdentityConflictKind),
     UnsupportedSchemaVersion,
     UnsupportedPlatform,
 }
@@ -111,7 +134,7 @@ impl fmt::Debug for StoreError {
             Self::Schema => "StoreError::Schema",
             Self::InvalidDraft => "StoreError::InvalidDraft",
             Self::MessageConversationMismatch => "StoreError::MessageConversationMismatch",
-            Self::IdentityConflict => "StoreError::IdentityConflict",
+            Self::IdentityConflict(_) => "StoreError::IdentityConflict",
             Self::UnsupportedSchemaVersion => "StoreError::UnsupportedSchemaVersion",
             Self::UnsupportedPlatform => "StoreError::UnsupportedPlatform",
         })
@@ -139,7 +162,9 @@ impl fmt::Display for StoreError {
             Self::MessageConversationMismatch => {
                 f.write_str("message belongs to a different conversation")
             }
-            Self::IdentityConflict => f.write_str("conversation identity conflict"),
+            Self::IdentityConflict(kind) => {
+                write!(f, "conversation identity conflict: {}", kind.description())
+            }
             Self::UnsupportedSchemaVersion => f.write_str("store schema version is unsupported"),
             Self::UnsupportedPlatform => f.write_str("encrypted store requires Unix permissions"),
         }

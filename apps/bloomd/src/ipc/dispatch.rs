@@ -438,6 +438,7 @@ mod tests {
                     can_send: false,
                     engine_ready: false,
                     bounded_error: None,
+                    blocked_conversations: Vec::new(),
                 })
             })
         }

@@ -102,6 +102,7 @@ pub fn safe_reason(error: &ClientError) -> &'static str {
         ClientError::Server(bloom_ipc::ProtocolError::NotRegistered) => "Bloom account is not registered. The message was not sent.",
         ClientError::Server(bloom_ipc::ProtocolError::SessionExpired) => "Bloom session expired. The message was not sent.",
         ClientError::Server(bloom_ipc::ProtocolError::NotReady) => "Bloom is still preparing. The message was not sent.",
+        ClientError::Server(bloom_ipc::ProtocolError::ConversationBlocked) => "Sending to this chat is blocked by an identity conflict. The message was not sent.",
         ClientError::Server(_) => "Bloom rejected the request. The message was not sent.",
     }
 }
@@ -130,6 +131,9 @@ pub fn category(error: &ClientError) -> &'static str {
         ClientError::Server(bloom_ipc::ProtocolError::Protocol) => "protocol",
         ClientError::Server(bloom_ipc::ProtocolError::Internal) => "internal",
         ClientError::Server(bloom_ipc::ProtocolError::NotReady) => "not_ready",
+        ClientError::Server(bloom_ipc::ProtocolError::ConversationBlocked) => {
+            "conversation_blocked"
+        }
     }
 }
 
@@ -237,10 +241,6 @@ mod tests {
             ClientError::Server(ProtocolError::Internal),
         ] {
             assert!(is_uncertain(&error));
-            let failure = crate::app::SendFailure::from(error);
-            assert!(failure.uncertain);
-            assert!(failure.message.contains("uncertain"));
-            assert!(!failure.message.contains("not sent"));
         }
         for error in [
             ClientError::Connect,

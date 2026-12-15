@@ -21,9 +21,14 @@ use std::{fmt, io};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Bumped to 10 for authoritative daemon readiness. Version 9 peers are rejected
-/// at the frame byte, so they cannot silently ignore the new request and event.
-pub const PROTOCOL_VERSION: u16 = 10;
+/// Version 11 adds identity-conflict readiness and sync outcomes. Version 12
+/// scopes a small identity conflict to the affected chats: readiness lists
+/// them and sends to them fail with `ConversationBlocked`. Older peers are
+/// rejected at the frame byte rather than misreading the new outcomes.
+pub const PROTOCOL_VERSION: u16 = 12;
+/// Most conversation IDs (rejected rows plus their stored canonical rows and
+/// aliases) a scoped conflict may list. More falls back to a closed gate.
+pub const MAX_BLOCKED_CONVERSATIONS: usize = 64;
 /// Largest accepted `message_context` limit. Dispatch rejects larger limits
 /// instead of clamping them.
 pub const MAX_MESSAGE_CONTEXT_LIMIT: u32 = 200;
@@ -405,6 +410,7 @@ pub enum ResponseKind {
 pub enum ConversationSyncStatus {
     Complete,
     Limited,
+    IdentityConflict,
     Failed,
 }
 /// Coarse stage of the daemon's required startup metadata refresh. The phase is
@@ -438,6 +444,8 @@ pub enum ReadinessError {
     Unavailable,
     Failed,
     Limited,
+    /// The remote listing completed, but incompatible identity rows were rejected.
+    IdentityConflict,
     Disconnected,
     Timeout,
     Protocol,
@@ -456,6 +464,11 @@ pub struct ReadinessSnapshot {
     pub can_send: bool,
     pub engine_ready: bool,
     pub bounded_error: Option<ReadinessError>,
+    /// Chats whose identity conflicted in the latest complete listing. Sends,
+    /// attachments and new chats resolving to them are refused while the
+    /// rest of the account stays sendable. Empty when nothing conflicted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_conversations: Vec<ConversationId>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -473,6 +486,9 @@ pub enum ProtocolError {
     Unsupported,
     Protocol,
     Internal,
+    /// The target chat's identity conflicted in the latest listing. Rejected
+    /// before any preparation, upload, or store mutation; nothing was sent.
+    ConversationBlocked,
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
@@ -871,7 +887,7 @@ mod tests {
             ResponseKind::MessageContext { messages } => assert_eq!(messages, vec![message]),
             _ => panic!("expected message context"),
         }
-        assert_eq!(PROTOCOL_VERSION, 10);
+        assert_eq!(PROTOCOL_VERSION, 12);
     }
 
     #[test]
@@ -885,7 +901,8 @@ mod tests {
             observed_records: 12,
             can_send: false,
             engine_ready: true,
-            bounded_error: Some(ReadinessError::Limited),
+            bounded_error: Some(ReadinessError::IdentityConflict),
+            blocked_conversations: Vec::new(),
         };
         let request = Request {
             request_id: 31,
@@ -904,6 +921,10 @@ mod tests {
         let encoded = serde_json::to_value(&response).unwrap();
         assert_eq!(encoded["response"]["result"], "readiness");
         assert_eq!(encoded["response"]["snapshot"]["phase"], "limited");
+        assert_eq!(
+            encoded["response"]["snapshot"]["bounded_error"],
+            "identity_conflict"
+        );
         let decoded: Response = serde_json::from_value(encoded).unwrap();
         assert!(
             decoded.response
@@ -928,12 +949,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_v9_before_header_or_payload() {
-        let mut input = [9u8].as_slice();
-        assert_eq!(
-            read_request(&mut input).await.err().unwrap(),
-            CodecError::WrongVersion
-        );
+    async fn rejects_previous_versions_before_header_or_payload() {
+        for version in [9u8, 10] {
+            let bytes = [version];
+            let mut input = bytes.as_slice();
+            assert_eq!(
+                read_request(&mut input).await.err().unwrap(),
+                CodecError::WrongVersion
+            );
+        }
     }
 
     #[test]

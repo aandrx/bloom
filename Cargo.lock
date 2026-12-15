@@ -413,6 +413,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bloom-client"
+version = "0.1.0"
+dependencies = [
+ "bloom-domain",
+ "bloom-ipc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "bloom-core"
 version = "0.1.0"
 dependencies = [
@@ -468,6 +481,7 @@ name = "bloom-tui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bloom-client",
  "bloom-domain",
  "bloom-ipc",
  "crossterm",

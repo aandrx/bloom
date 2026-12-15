@@ -12,7 +12,7 @@ import time
 import unicodedata
 import uuid
 
-VERSION = 10
+VERSION = 12
 MAX_FRAME = 1024 * 1024
 MAX_DRAFT_BYTES = 65_536
 SEARCH_SCAN_LIMIT = 20_000
@@ -748,18 +748,19 @@ def serve(client, args, state):
                                 continue
                             response = {"result": "search_results", "hits": hits}
                         elif op == "readiness":
+                            conflict = args.startup_identity_conflict
                             response = {
                                 "result": "readiness",
                                 "snapshot": {
                                     "generation": 1,
                                     "operation": 1,
                                     "revision": 1,
-                                    "phase": "ready",
-                                    "outcome": "complete",
+                                    "phase": "limited" if conflict else "ready",
+                                    "outcome": "limited" if conflict else "complete",
                                     "observed_records": len(state["conversations"]),
-                                    "can_send": True,
+                                    "can_send": not conflict,
                                     "engine_ready": True,
-                                    "bounded_error": None,
+                                    "bounded_error": "identity_conflict" if conflict else None,
                                 },
                             }
                         elif op == "sync_conversations":
@@ -787,6 +788,7 @@ def main():
     parser.add_argument("--reject-first-send", action="store_true")
     parser.add_argument("--reject-first-start", action="store_true")
     parser.add_argument("--fail-draft-saves", action="store_true")
+    parser.add_argument("--startup-identity-conflict", action="store_true")
     parser.add_argument("--delay", type=float, default=0)
     parser.add_argument("--sync-delay", type=float, default=0)
     parser.add_argument("--session-state", choices=['active', 'failed', 'blocked', 'disconnected'], default='active')

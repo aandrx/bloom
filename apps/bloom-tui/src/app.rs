@@ -5,6 +5,7 @@ use crate::daemon::{ConnectionState, Snapshot, HISTORY_LIMIT};
 use crate::drafts::DraftMap;
 use crate::startup::{StartupFailure, StartupState};
 use crate::ui::{Hit, HitMap};
+use bloom_client::input::{Key, KeyInput, MouseButton, MouseKind};
 use bloom_domain::{
     Conversation, ConversationId, ConversationKind, Handle, HandleKind, Message, MessageId,
     Participant, TransportId,
@@ -12,7 +13,6 @@ use bloom_domain::{
 use bloom_ipc::{
     ConversationSyncStatus, DraftKey, DurableDraft, EventKind, MessageSearchHit, ParticipantFilter,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 use unicode_segmentation::UnicodeSegmentation;
@@ -104,6 +104,7 @@ pub enum Action {
         path: String,
     },
     OpenBloom,
+    OpenReadOnly,
     RetryStartup,
 }
 
@@ -864,9 +865,46 @@ impl App {
         self.startup.can_send() && !self.sync_in_flight
     }
 
+    /// Whether the daemon blocked sending to this chat because its identity
+    /// conflicted in the latest listing. Matches the ID or any known alias.
+    pub fn conversation_blocked(&self, id: &ConversationId) -> bool {
+        let blocked = self.startup.blocked_conversations();
+        if blocked.is_empty() {
+            return false;
+        }
+        blocked.contains(id)
+            || self
+                .conversations
+                .iter()
+                .find(|conversation| &conversation.id == id || conversation.aliases.contains(id))
+                .is_some_and(|conversation| {
+                    blocked.contains(&conversation.id)
+                        || conversation
+                            .aliases
+                            .iter()
+                            .any(|alias| blocked.contains(alias))
+                })
+    }
+
+    pub fn selected_blocked(&self) -> bool {
+        self.selected
+            .as_ref()
+            .is_some_and(|id| self.conversation_blocked(id))
+    }
+
+    pub fn refuse_blocked(&mut self) {
+        self.error = None;
+        self.notice = Some(
+            "Sending to this chat is blocked: its identity conflicts with Bloom's records. Nothing was sent."
+                .into(),
+        );
+    }
+
     pub fn refuse_outbound(&mut self) {
         self.error = None;
-        self.notice = Some(if self.sync_in_flight {
+        self.notice = Some(if self.startup.read_only() {
+            "This session is read-only. Nothing was sent.".into()
+        } else if self.sync_in_flight {
             "A conversation-list sync is in progress. Nothing was sent.".into()
         } else {
             "Bloom is still preparing. Nothing was sent.".into()
@@ -1188,20 +1226,27 @@ impl App {
         self.startup.confirm_open()
     }
 
-    fn startup_key(&mut self, key: KeyEvent) -> Action {
-        if key.code == KeyCode::Char('q')
-            || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
-        {
+    pub fn open_bloom_read_only(&mut self) -> bool {
+        self.startup.confirm_read_only()
+    }
+
+    fn startup_key(&mut self, key: KeyInput) -> Action {
+        if key.code == Key::Char('q') || (key.code == Key::Char('c') && key.modifiers.control) {
             return Action::Quit;
         }
         if self.startup.failure().is_some() {
-            if key.code == KeyCode::Char('r') || key.code == KeyCode::Enter {
+            if key.code == Key::Char('r') || key.code == Key::Enter {
                 return Action::RetryStartup;
             }
             return Action::None;
         }
-        if self.startup.can_confirm() && matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
-            return Action::OpenBloom;
+        if matches!(key.code, Key::Enter | Key::Char(' ')) {
+            if self.startup.can_confirm() && !self.startup.read_only() {
+                return Action::OpenBloom;
+            }
+            if self.startup.can_confirm_read_only() {
+                return Action::OpenReadOnly;
+            }
         }
         Action::None
     }
@@ -3470,26 +3515,24 @@ impl App {
         self.composing = true;
     }
 
-    fn drawer_key(&mut self, key: KeyEvent) {
+    fn drawer_key(&mut self, key: KeyInput) {
         match key.code {
-            KeyCode::Esc | KeyCode::Tab | KeyCode::BackTab => self.chat_drawer = None,
-            KeyCode::Enter => self.confirm_chat_drawer(),
-            KeyCode::Up => self.drawer_step(-1),
-            KeyCode::Down => self.drawer_step(1),
-            KeyCode::PageUp => self.drawer_step(-10),
-            KeyCode::PageDown => self.drawer_step(10),
-            KeyCode::Home => self.drawer_step(isize::MIN),
-            KeyCode::End => self.drawer_step(isize::MAX),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.chat_drawer = None
-            }
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Key::Esc | Key::Tab | Key::BackTab => self.chat_drawer = None,
+            Key::Enter => self.confirm_chat_drawer(),
+            Key::Up => self.drawer_step(-1),
+            Key::Down => self.drawer_step(1),
+            Key::PageUp => self.drawer_step(-10),
+            Key::PageDown => self.drawer_step(10),
+            Key::Home => self.drawer_step(isize::MIN),
+            Key::End => self.drawer_step(isize::MAX),
+            Key::Char('c') if key.modifiers.control => self.chat_drawer = None,
+            Key::Char('u') if key.modifiers.control => {
                 if let Some(drawer) = self.chat_drawer.as_mut() {
                     drawer.query.clear();
                     drawer.selected = None;
                 }
             }
-            KeyCode::Backspace => {
+            Key::Backspace => {
                 if let Some(drawer) = self.chat_drawer.as_mut() {
                     if let Some((index, _)) = drawer.query.grapheme_indices(true).next_back() {
                         drawer.query.truncate(index);
@@ -3497,11 +3540,8 @@ impl App {
                     drawer.selected = None;
                 }
             }
-            KeyCode::Char(character)
-                if !character.is_control()
-                    && !key.modifiers.intersects(
-                        KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                    ) =>
+            Key::Char(character)
+                if !character.is_control() && !key.modifiers.control_alt_or_super() =>
             {
                 if let Some(drawer) = self.chat_drawer.as_mut() {
                     drawer.query.push(character);
@@ -3824,69 +3864,69 @@ impl App {
 
     /// Apply a terminal-style editing gesture to the draft. Returns true when the
     /// key was an edit, so callers can refresh derived state.
-    fn edit_draft(&mut self, key: KeyEvent) -> bool {
+    fn edit_draft(&mut self, key: KeyInput) -> bool {
         self.draft_vertical_column = None;
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let control = key.modifiers.control;
+        let alt = key.modifiers.alt;
         let before = self.begin_edit();
         match key.code {
-            KeyCode::Backspace if control || alt => {
+            Key::Backspace if control || alt => {
                 self.delete_word_before_cursor();
                 self.record_step(EditKind::Delete, before);
             }
-            KeyCode::Backspace => {
+            Key::Backspace => {
                 self.delete_before_cursor();
                 self.record_step(EditKind::Delete, before);
             }
-            KeyCode::Delete => {
+            Key::Delete => {
                 self.delete_at_cursor();
                 self.record_step(EditKind::Delete, before);
             }
-            KeyCode::Left if control || alt => {
+            Key::Left if control || alt => {
                 self.last_edit_kind = None;
                 self.move_word(false);
             }
-            KeyCode::Right if control || alt => {
+            Key::Right if control || alt => {
                 self.last_edit_kind = None;
                 self.move_word(true);
             }
-            KeyCode::Left => {
+            Key::Left => {
                 self.last_edit_kind = None;
                 self.move_draft_cursor(-1);
             }
-            KeyCode::Right => {
+            Key::Right => {
                 self.last_edit_kind = None;
                 self.move_draft_cursor(1);
             }
-            KeyCode::Home => {
+            Key::Home => {
                 self.last_edit_kind = None;
                 self.draft_cursor = 0;
             }
-            KeyCode::End => {
+            Key::End => {
                 self.last_edit_kind = None;
                 self.draft_cursor = self.draft.graphemes(true).count();
             }
-            KeyCode::Char('a') if control => {
+            Key::Char('a') if control => {
                 self.last_edit_kind = None;
                 self.draft_cursor = 0;
             }
-            KeyCode::Char('e') if control => {
+            Key::Char('e') if control => {
                 self.last_edit_kind = None;
                 self.draft_cursor = self.draft.graphemes(true).count();
             }
-            KeyCode::Char('w') if control || alt => {
+            Key::Char('w') if control || alt => {
                 self.delete_word_before_cursor();
                 self.record_step(EditKind::Delete, before);
             }
-            KeyCode::Char('u') if control => {
+            Key::Char('u') if control => {
                 self.clear_before_cursor();
                 self.record_step(EditKind::Delete, before);
             }
-            KeyCode::Char('k') if control => {
+            Key::Char('k') if control => {
                 self.kill_to_end();
                 self.record_step(EditKind::Delete, before);
             }
-            KeyCode::Char(character) if !control && !alt => {
+            Key::Char(character) if !control && !alt => {
                 self.insert_draft(character);
                 self.record_step(EditKind::Insert, before);
             }
@@ -3894,8 +3934,8 @@ impl App {
         }
         let draft_changed = matches!(
             key.code,
-            KeyCode::Backspace | KeyCode::Delete | KeyCode::Char('w' | 'u' | 'k')
-        ) || (matches!(key.code, KeyCode::Char(_)) && !control && !alt);
+            Key::Backspace | Key::Delete | Key::Char('w' | 'u' | 'k')
+        ) || (matches!(key.code, Key::Char(_)) && !control && !alt);
         if draft_changed {
             self.update_command_menu();
             self.emoji_selection = 0;
@@ -4024,31 +4064,27 @@ impl App {
         });
     }
 
-    fn attachment_picker_key(&mut self, key: KeyEvent) {
+    fn attachment_picker_key(&mut self, key: KeyInput) {
         let Some(picker) = self.attachment_picker.as_ref() else {
             return;
         };
         let last = picker.candidates.len().saturating_sub(1);
         match key.code {
-            KeyCode::Esc => self.attachment_picker = None,
-            KeyCode::Enter => self.confirm_attachment_picker(false),
-            KeyCode::Char('o' | 'O')
-                if !key.modifiers.intersects(
-                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                ) =>
-            {
+            Key::Esc => self.attachment_picker = None,
+            Key::Enter => self.confirm_attachment_picker(false),
+            Key::Char('o' | 'O') if !key.modifiers.control_alt_or_super() => {
                 self.confirm_attachment_picker(true)
             }
-            KeyCode::Up | KeyCode::Char('k') => self.attachment_picker_step(-1),
-            KeyCode::Down | KeyCode::Char('j') => self.attachment_picker_step(1),
-            KeyCode::PageUp => self.attachment_picker_step(-5),
-            KeyCode::PageDown => self.attachment_picker_step(5),
-            KeyCode::Home => {
+            Key::Up | Key::Char('k') => self.attachment_picker_step(-1),
+            Key::Down | Key::Char('j') => self.attachment_picker_step(1),
+            Key::PageUp => self.attachment_picker_step(-5),
+            Key::PageDown => self.attachment_picker_step(5),
+            Key::Home => {
                 if let Some(picker) = self.attachment_picker.as_mut() {
                     picker.selection = 0;
                 }
             }
-            KeyCode::End => {
+            Key::End => {
                 if let Some(picker) = self.attachment_picker.as_mut() {
                     picker.selection = last;
                 }
@@ -4400,6 +4436,10 @@ impl App {
             self.error = Some("Open a chat before sending an attachment.".into());
             return;
         };
+        if self.conversation_blocked(&conversation) {
+            self.refuse_blocked();
+            return;
+        }
         let name = path.rsplit('/').next().unwrap_or("").to_owned();
         if name.is_empty() {
             self.error = Some("Attachment path has no file name.".into());
@@ -4648,6 +4688,9 @@ impl App {
                     "Sync limited after {count} conversations; older chats may be missing."
                 ));
             }
+            Ok((ConversationSyncStatus::IdentityConflict, _)) => {
+                self.notice = Some("Chat identity conflicts still block sending.".into());
+            }
             Ok((ConversationSyncStatus::Failed, count)) => {
                 self.error = Some(format!(
                     "Conversation-list sync failed after {count} conversations."
@@ -4816,7 +4859,12 @@ impl App {
         }
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent) -> Action {
+    pub fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Action {
+        self.handle_key_input(crate::input::key_input(key))
+    }
+
+    /// Renderer-neutral form of [`App::handle_key`].
+    pub fn handle_key_input(&mut self, key: KeyInput) -> Action {
         if self.startup.overlay_visible() {
             return self.startup_key(key);
         }
@@ -4827,7 +4875,7 @@ impl App {
         if self.search.is_some() {
             return self.search_key(key);
         }
-        if key.code == KeyCode::Char('f') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if key.code == Key::Char('f') && key.modifiers.control {
             if self.attachment_picker.is_none() {
                 self.open_search();
             }
@@ -4837,12 +4885,8 @@ impl App {
             self.pasted_body = false;
             self.draft_uncertain = false;
         }
-        let newline = (key.code == KeyCode::Char('j')
-            && key.modifiers.contains(KeyModifiers::CONTROL))
-            || (key.code == KeyCode::Enter
-                && key
-                    .modifiers
-                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT));
+        let newline = (key.code == Key::Char('j') && key.modifiers.control)
+            || (key.code == Key::Enter && key.modifiers.alt_or_shift());
         if newline {
             let body_editor = self.composing
                 && self.focus == Focus::Composer
@@ -4861,7 +4905,7 @@ impl App {
             }
             return Action::None;
         }
-        if key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if key.code == Key::Char('r') && key.modifiers.control {
             if self.pending_send_attempt.is_some() || !self.recovery_prompt_available() {
                 return Action::None;
             }
@@ -4887,7 +4931,7 @@ impl App {
             }
             return Action::None;
         }
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if key.code == Key::Char('c') && key.modifiers.control {
             if self.attachment_picker.is_some() {
                 self.attachment_picker = None;
                 return Action::None;
@@ -4932,10 +4976,10 @@ impl App {
         // The context menu owns the keyboard while it is open.
         if self.context_menu.is_some() {
             match key.code {
-                KeyCode::Esc => self.close_context_menu(),
-                KeyCode::Up => self.context_step(-1),
-                KeyCode::Down => self.context_step(1),
-                KeyCode::Enter => self.context_confirm(),
+                Key::Esc => self.close_context_menu(),
+                Key::Up => self.context_step(-1),
+                Key::Down => self.context_step(1),
+                Key::Enter => self.context_confirm(),
                 _ => {}
             }
             return Action::None;
@@ -4949,8 +4993,8 @@ impl App {
         // The rename prompt owns the keyboard while it is open.
         if self.renaming.is_some() {
             match key.code {
-                KeyCode::Esc => self.cancel_rename(),
-                KeyCode::Enter => self.apply_rename(),
+                Key::Esc => self.cancel_rename(),
+                Key::Enter => self.apply_rename(),
                 _ => {
                     self.edit_draft(key);
                 }
@@ -4958,7 +5002,7 @@ impl App {
             return Action::None;
         }
 
-        if !self.leader_pending && matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+        if !self.leader_pending && matches!(key.code, Key::Tab | Key::BackTab) {
             if crate::ui::uses_chat_drawer(self.terminal_width) {
                 self.open_chat_drawer();
                 return Action::None;
@@ -4970,8 +5014,8 @@ impl App {
             return Action::None;
         }
         if !self.leader_pending
-            && key.code == KeyCode::Char('p')
-            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && key.code == Key::Char('p')
+            && key.modifiers.control
             && !self.contacts_open
             && !self.settings_open
             && !self.theme_panel_open
@@ -4984,35 +5028,30 @@ impl App {
         if self.contacts_open {
             if self.contacts_editing.is_some() {
                 match key.code {
-                    KeyCode::Esc => self.cancel_contact_edit(),
-                    KeyCode::Enter => self.save_contact_edit(),
+                    Key::Esc => self.cancel_contact_edit(),
+                    Key::Enter => self.save_contact_edit(),
                     _ => {
                         self.edit_draft(key);
                     }
                 }
             } else {
                 match key.code {
-                    KeyCode::Esc => self.close_contacts(),
-                    KeyCode::Enter => self.begin_contact_edit(),
-                    KeyCode::Up => self.contacts_step(-1),
-                    KeyCode::Down => self.contacts_step(1),
-                    KeyCode::PageUp => self.contacts_step(-10),
-                    KeyCode::PageDown => self.contacts_step(10),
-                    KeyCode::Home => self.contacts_selection = 0,
-                    KeyCode::End => {
+                    Key::Esc => self.close_contacts(),
+                    Key::Enter => self.begin_contact_edit(),
+                    Key::Up => self.contacts_step(-1),
+                    Key::Down => self.contacts_step(1),
+                    Key::PageUp => self.contacts_step(-10),
+                    Key::PageDown => self.contacts_step(10),
+                    Key::Home => self.contacts_selection = 0,
+                    Key::End => {
                         self.contacts_selection =
                             self.visible_contact_handles().len().saturating_sub(1)
                     }
-                    KeyCode::Left => self.step_contacts_tab(-1),
-                    KeyCode::Right => self.step_contacts_tab(1),
-                    KeyCode::Backspace => self.erase_last_contact_query_grapheme(),
-                    KeyCode::Delete => self.update_contacts_query(String::new()),
-                    KeyCode::Char(ch)
-                        if !ch.is_control()
-                            && !key.modifiers.intersects(
-                                KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                            ) =>
-                    {
+                    Key::Left => self.step_contacts_tab(-1),
+                    Key::Right => self.step_contacts_tab(1),
+                    Key::Backspace => self.erase_last_contact_query_grapheme(),
+                    Key::Delete => self.update_contacts_query(String::new()),
+                    Key::Char(ch) if !ch.is_control() && !key.modifiers.control_alt_or_super() => {
                         let mut query = self.contacts_query.clone();
                         query.push(ch);
                         self.update_contacts_query(query);
@@ -5032,14 +5071,14 @@ impl App {
                 || (self.new_conversation && self.pending_address.is_none()))
         {
             match key.code {
-                KeyCode::Backspace | KeyCode::Delete if self.command_menu => {
+                Key::Backspace | Key::Delete if self.command_menu => {
                     self.focus = Focus::Composer;
                     self.edit_draft(key);
                 }
-                KeyCode::Up => self.select_step(-1),
-                KeyCode::Down => self.select_step(1),
-                KeyCode::Enter => self.focus = Focus::Composer,
-                KeyCode::Esc => {
+                Key::Up => self.select_step(-1),
+                Key::Down => self.select_step(1),
+                Key::Enter => self.focus = Focus::Composer,
+                Key::Esc => {
                     if self.contacts_open {
                         self.close_contacts();
                     } else if self.settings_open || self.theme_panel_open {
@@ -5058,17 +5097,17 @@ impl App {
         // The shortcut sheet owns the keyboard while it is open.
         if self.help_open {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter => {
+                Key::Esc | Key::Char('?') | Key::Char('q') | Key::Enter => {
                     self.help_open = false;
                 }
-                KeyCode::Up | KeyCode::Char('k') => {
+                Key::Up | Key::Char('k') => {
                     self.help_scroll = self.help_scroll.saturating_sub(1);
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
+                Key::Down | Key::Char('j') => {
                     self.help_scroll = (self.help_scroll + 1).min(HELP_ROW_COUNT - 1);
                 }
-                KeyCode::PageUp | KeyCode::Home => self.help_scroll = 0,
-                KeyCode::PageDown | KeyCode::End => self.help_scroll = HELP_ROW_COUNT - 1,
+                Key::PageUp | Key::Home => self.help_scroll = 0,
+                Key::PageDown | Key::End => self.help_scroll = HELP_ROW_COUNT - 1,
                 _ => {}
             }
             return Action::None;
@@ -5077,22 +5116,22 @@ impl App {
         if self.leader_pending {
             self.leader_pending = false;
             match key.code {
-                KeyCode::Esc => {}
-                KeyCode::Char('h') => self.select_step(-1),
-                KeyCode::Char('j') => self.scroll_forward(SCROLL_PAGE),
-                KeyCode::Char('k') => self.scroll_back(SCROLL_PAGE),
-                KeyCode::Char('l') => self.select_step(1),
-                KeyCode::Char('n') => self.select_step(1),
-                KeyCode::Char('p') => self.select_step(-1),
-                KeyCode::Char('f') => self.begin_filter(),
-                KeyCode::Char('t') => self.toggle_theme(),
-                KeyCode::Char('s') => self.open_settings(),
-                KeyCode::Char('u') => self.jump_to_first_unread_or_notice(),
+                Key::Esc => {}
+                Key::Char('h') => self.select_step(-1),
+                Key::Char('j') => self.scroll_forward(SCROLL_PAGE),
+                Key::Char('k') => self.scroll_back(SCROLL_PAGE),
+                Key::Char('l') => self.select_step(1),
+                Key::Char('n') => self.select_step(1),
+                Key::Char('p') => self.select_step(-1),
+                Key::Char('f') => self.begin_filter(),
+                Key::Char('t') => self.toggle_theme(),
+                Key::Char('s') => self.open_settings(),
+                Key::Char('u') => self.jump_to_first_unread_or_notice(),
                 _ => {}
             }
             return Action::None;
         }
-        if key.code == KeyCode::Char('b') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if key.code == Key::Char('b') && key.modifiers.control {
             if !self.settings_open && !self.contacts_open && self.filter_query().is_none() {
                 self.leader_pending = true;
             }
@@ -5101,12 +5140,12 @@ impl App {
 
         if self.theme_panel_open {
             match key.code {
-                KeyCode::Esc => self.close_preferences(),
-                KeyCode::Up => self.theme_panel_selection = (self.theme_panel_selection + 2) % 3,
-                KeyCode::Down => self.theme_panel_selection = (self.theme_panel_selection + 1) % 3,
-                KeyCode::Left => self.theme_panel_selection = (self.theme_panel_selection + 2) % 3,
-                KeyCode::Right => self.theme_panel_selection = (self.theme_panel_selection + 1) % 3,
-                KeyCode::Enter => {
+                Key::Esc => self.close_preferences(),
+                Key::Up => self.theme_panel_selection = (self.theme_panel_selection + 2) % 3,
+                Key::Down => self.theme_panel_selection = (self.theme_panel_selection + 1) % 3,
+                Key::Left => self.theme_panel_selection = (self.theme_panel_selection + 2) % 3,
+                Key::Right => self.theme_panel_selection = (self.theme_panel_selection + 1) % 3,
+                Key::Enter => {
                     self.set_theme_override(match self.theme_panel_selection {
                         0 => None,
                         1 => Some(Theme::Dark),
@@ -5121,15 +5160,15 @@ impl App {
         if self.settings_open {
             let row_count = if self.settings_category == 0 { 1 } else { 2 };
             match key.code {
-                KeyCode::Esc => self.close_preferences(),
-                KeyCode::Up => self.settings_selection = self.settings_selection.saturating_sub(1),
-                KeyCode::Down => {
+                Key::Esc => self.close_preferences(),
+                Key::Up => self.settings_selection = self.settings_selection.saturating_sub(1),
+                Key::Down => {
                     self.settings_selection = (self.settings_selection + 1).min(row_count - 1)
                 }
-                KeyCode::Left => self.step_settings_category(-1),
-                KeyCode::Right => self.step_settings_category(1),
-                KeyCode::Enter | KeyCode::Char(' ') => self.toggle_setting(),
-                KeyCode::Char('t') => self.toggle_theme(),
+                Key::Left => self.step_settings_category(-1),
+                Key::Right => self.step_settings_category(1),
+                Key::Enter | Key::Char(' ') => self.toggle_setting(),
+                Key::Char('t') => self.toggle_theme(),
                 _ => {}
             }
             return Action::None;
@@ -5137,16 +5176,16 @@ impl App {
 
         if self.filter_query().is_some() {
             match key.code {
-                KeyCode::Esc => self.cancel_filter(),
-                KeyCode::Left => self.step_filter_category(-1),
-                KeyCode::Right => self.step_filter_category(1),
-                KeyCode::Enter => {
+                Key::Esc => self.cancel_filter(),
+                Key::Left => self.step_filter_category(-1),
+                Key::Right => self.step_filter_category(1),
+                Key::Enter => {
                     if let Some(id) = self.confirm_filter() {
                         self.select(Some(id));
                     }
                 }
-                KeyCode::Up => self.select_step(-1),
-                KeyCode::Down => self.select_step(1),
+                Key::Up => self.select_step(-1),
+                Key::Down => self.select_step(1),
                 _ => {
                     if self.edit_filter(key) {
                         self.reconcile_selection_with_visible();
@@ -5158,8 +5197,8 @@ impl App {
 
         if self.command_menu && self.focus == Focus::Composer {
             match key.code {
-                KeyCode::Esc => self.command_menu = false,
-                KeyCode::Up => {
+                Key::Esc => self.command_menu = false,
+                Key::Up => {
                     let count = self.command_suggestions().len();
                     if count > 0 {
                         self.command_selection = if self.command_selection == 0 {
@@ -5169,18 +5208,15 @@ impl App {
                         };
                     }
                 }
-                KeyCode::Char('z' | 'Z')
-                    if key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::SHIFT) =>
-                {
+                Key::Char('z' | 'Z') if key.modifiers.control && !key.modifiers.shift => {
                     self.undo_composer();
                     return Action::None;
                 }
-                KeyCode::Char('y' | 'Y') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                Key::Char('y' | 'Y') if key.modifiers.control => {
                     self.redo_composer();
                     return Action::None;
                 }
-                KeyCode::Down => {
+                Key::Down => {
                     let count = self.command_suggestions().len();
                     if count > 0 {
                         self.command_selection = (self.command_selection + 1) % count;
@@ -5188,7 +5224,7 @@ impl App {
                 }
                 // Enter acts on the highlighted command: mode-opening commands run
                 // immediately, argument-taking ones autofill for editing.
-                KeyCode::Enter => {
+                Key::Enter => {
                     self.activate_selected_command();
                     return self.take_pending_action();
                 }
@@ -5202,19 +5238,19 @@ impl App {
         // Keys that work no matter where the draft is. `?` and `,` only claim an
         // empty composer so they can still be typed as prose.
         match key.code {
-            KeyCode::Tab | KeyCode::BackTab => {
+            Key::Tab | Key::BackTab => {
                 self.focus = match self.focus {
                     Focus::Composer => Focus::Sidebar,
                     Focus::Sidebar => Focus::Composer,
                 };
                 return Action::None;
             }
-            KeyCode::Char('?') if self.draft.is_empty() => {
+            Key::Char('?') if self.draft.is_empty() => {
                 self.help_scroll = 0;
                 self.help_open = true;
                 return Action::None;
             }
-            KeyCode::Char(',') if self.draft.is_empty() => {
+            Key::Char(',') if self.draft.is_empty() => {
                 self.open_settings();
                 return Action::None;
             }
@@ -5224,15 +5260,15 @@ impl App {
         let emoji_count = self.emoji_suggestions().len();
         if emoji_count > 0 && self.focus == Focus::Composer {
             match key.code {
-                KeyCode::Up => {
+                Key::Up => {
                     self.emoji_selection = (self.emoji_selection + emoji_count - 1) % emoji_count;
                     return Action::None;
                 }
-                KeyCode::Down => {
+                Key::Down => {
                     self.emoji_selection = (self.emoji_selection + 1) % emoji_count;
                     return Action::None;
                 }
-                KeyCode::Enter if self.complete_emoji_suggestion() => return Action::None,
+                Key::Enter if self.complete_emoji_suggestion() => return Action::None,
                 _ => {}
             }
         }
@@ -5240,50 +5276,48 @@ impl App {
         if self.new_conversation && self.pending_address.is_none() && self.focus == Focus::Composer
         {
             match key.code {
-                KeyCode::Up => self.new_contact_step(-1),
-                KeyCode::Down => self.new_contact_step(1),
-                KeyCode::Left => self.step_new_contact_tab(-1),
-                KeyCode::Right => self.step_new_contact_tab(1),
-                KeyCode::Enter if !self.new_contact_suggestions().is_empty() => {
+                Key::Up => self.new_contact_step(-1),
+                Key::Down => self.new_contact_step(1),
+                Key::Left => self.step_new_contact_tab(-1),
+                Key::Right => self.step_new_contact_tab(1),
+                Key::Enter if !self.new_contact_suggestions().is_empty() => {
                     self.select_new_contact();
                 }
                 _ => {}
             }
-            if matches!(
-                key.code,
-                KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right
-            ) || (key.code == KeyCode::Enter && self.pending_address.is_some())
+            if matches!(key.code, Key::Up | Key::Down | Key::Left | Key::Right)
+                || (key.code == Key::Enter && self.pending_address.is_some())
             {
                 return Action::None;
             }
         }
 
         if self.composing {
-            let control = key.modifiers.contains(KeyModifiers::CONTROL);
+            let control = key.modifiers.control;
             match key.code {
-                KeyCode::Char('z' | 'Z') if control => {
-                    if key.modifiers.contains(KeyModifiers::SHIFT) {
+                Key::Char('z' | 'Z') if control => {
+                    if key.modifiers.shift {
                         self.redo_composer();
                     } else {
                         self.undo_composer();
                     }
                     return Action::None;
                 }
-                KeyCode::Char('y' | 'Y') if control => {
+                Key::Char('y' | 'Y') if control => {
                     self.redo_composer();
                     return Action::None;
                 }
-                KeyCode::Esc => {
+                Key::Esc => {
                     self.cancel_composition();
                     return Action::None;
                 }
                 // In sidebar focus, Enter opens the highlighted chat and hands the
                 // keyboard back to the composer.
-                KeyCode::Enter if self.focus == Focus::Sidebar => {
+                Key::Enter if self.focus == Focus::Sidebar => {
                     self.focus = Focus::Composer;
                     return Action::None;
                 }
-                KeyCode::Enter => {
+                Key::Enter => {
                     if !self.pasted_body
                         && !self.new_conversation
                         && self
@@ -5300,6 +5334,12 @@ impl App {
                     }
                     if !self.outbound_allowed() {
                         self.refuse_outbound();
+                        return Action::None;
+                    }
+                    // Refuse before the intent consumes the draft, so the text
+                    // stays exactly as typed in the blocked chat.
+                    if !self.new_conversation && self.selected_blocked() {
+                        self.refuse_blocked();
                         return Action::None;
                     }
                     let action = match self.submit_intent() {
@@ -5364,31 +5404,29 @@ impl App {
                     };
                     return action;
                 }
-                KeyCode::Up if self.focus == Focus::Sidebar => self.select_step(-1),
-                KeyCode::Down if self.focus == Focus::Sidebar => self.select_step(1),
+                Key::Up if self.focus == Focus::Sidebar => self.select_step(-1),
+                Key::Down if self.focus == Focus::Sidebar => self.select_step(1),
                 // Wrapped drafts use vertical cursor motion first; at their edges,
                 // Up/Down continue to scroll the transcript as usual.
-                KeyCode::Up => {
+                Key::Up => {
                     if !self.move_draft_vertical(-1) {
                         self.scroll_back(1);
                     }
                 }
-                KeyCode::Down => {
+                Key::Down => {
                     if !self.move_draft_vertical(1) {
                         self.scroll_forward(1);
                     }
                 }
-                KeyCode::PageUp => self.scroll_back(SCROLL_PAGE),
-                KeyCode::PageDown => self.scroll_forward(SCROLL_PAGE),
+                Key::PageUp => self.scroll_back(SCROLL_PAGE),
+                Key::PageDown => self.scroll_forward(SCROLL_PAGE),
                 // Home moves the draft cursor; End returns to the newest transcript
                 // while preserving the draft cursor. Ctrl+E remains cursor-end.
-                KeyCode::Home if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.scroll_to_oldest()
-                }
-                KeyCode::End => self.scroll_to_newest(),
+                Key::Home if key.modifiers.control => self.scroll_to_oldest(),
+                Key::End => self.scroll_to_newest(),
                 _ => {
                     // Typing always aims at the composer.
-                    if matches!(key.code, KeyCode::Char(_)) {
+                    if matches!(key.code, Key::Char(_)) {
                         self.focus = Focus::Composer;
                     }
                     self.edit_draft(key);
@@ -5398,39 +5436,39 @@ impl App {
         }
 
         match key.code {
-            KeyCode::Char('q') => return Action::Quit,
-            KeyCode::Down => self.select_step(1),
-            KeyCode::Up => self.select_step(-1),
-            KeyCode::PageUp => self.scroll_back(SCROLL_PAGE),
-            KeyCode::PageDown => self.scroll_forward(SCROLL_PAGE),
-            KeyCode::Home => self.scroll_to_oldest(),
-            KeyCode::End => self.scroll_to_newest(),
-            KeyCode::Char('t') => self.toggle_theme(),
-            KeyCode::Char('n') => self.begin_new_conversation(),
-            KeyCode::Char('/') => self.begin_filter(),
-            KeyCode::Enter => self.composing = true,
+            Key::Char('q') => return Action::Quit,
+            Key::Down => self.select_step(1),
+            Key::Up => self.select_step(-1),
+            Key::PageUp => self.scroll_back(SCROLL_PAGE),
+            Key::PageDown => self.scroll_forward(SCROLL_PAGE),
+            Key::Home => self.scroll_to_oldest(),
+            Key::End => self.scroll_to_newest(),
+            Key::Char('t') => self.toggle_theme(),
+            Key::Char('n') => self.begin_new_conversation(),
+            Key::Char('/') => self.begin_filter(),
+            Key::Enter => self.composing = true,
             _ => {}
         }
         Action::None
     }
 
-    fn search_key(&mut self, key: KeyEvent) -> Action {
+    fn search_key(&mut self, key: KeyInput) -> Action {
         if self.search_participant_picker_open() {
             return self.search_participant_key(key);
         }
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let control = key.modifiers.control;
         match key.code {
-            KeyCode::Esc => self.close_search(),
-            KeyCode::Char('c') if control => self.close_search(),
-            KeyCode::Char('p') if control => {
+            Key::Esc => self.close_search(),
+            Key::Char('c') if control => self.close_search(),
+            Key::Char('p') if control => {
                 self.open_search_participant_picker();
             }
-            KeyCode::Enter if self.search_results_visible() => {
+            Key::Enter if self.search_results_visible() => {
                 if self.begin_search_jump().is_some() {
                     self.advance_search_jump();
                 }
             }
-            KeyCode::Enter => {
+            Key::Enter => {
                 if let Some((request, query)) = self.begin_search() {
                     let participant = self
                         .search
@@ -5443,16 +5481,12 @@ impl App {
                     };
                 }
             }
-            KeyCode::Up => self.search_step(-1),
-            KeyCode::Down => self.search_step(1),
-            KeyCode::Backspace => self.search_backspace(),
-            KeyCode::Char('w') if control => self.search_delete_word(),
-            KeyCode::Char('u') if control => self.search_clear(),
-            KeyCode::Char(character)
-                if !control
-                    && !key.modifiers.contains(KeyModifiers::ALT)
-                    && !character.is_control() =>
-            {
+            Key::Up => self.search_step(-1),
+            Key::Down => self.search_step(1),
+            Key::Backspace => self.search_backspace(),
+            Key::Char('w') if control => self.search_delete_word(),
+            Key::Char('u') if control => self.search_clear(),
+            Key::Char(character) if !control && !key.modifiers.alt && !character.is_control() => {
                 self.search_input(character);
             }
             _ => {}
@@ -5462,29 +5496,25 @@ impl App {
 
     /// The inner picker owns every key while it is open. It edits only its own
     /// query, commits only an exact known identity, and never closes Search.
-    fn search_participant_key(&mut self, key: KeyEvent) -> Action {
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    fn search_participant_key(&mut self, key: KeyInput) -> Action {
+        let control = key.modifiers.control;
         match key.code {
-            KeyCode::Esc => self.close_search_participant_picker(),
-            KeyCode::Char('p') if control => self.close_search_participant_picker(),
-            KeyCode::Char('c') if control => self.close_search_participant_picker(),
-            KeyCode::Enter => {
+            Key::Esc => self.close_search_participant_picker(),
+            Key::Char('p') if control => self.close_search_participant_picker(),
+            Key::Char('c') if control => self.close_search_participant_picker(),
+            Key::Enter => {
                 self.commit_selected_search_participant();
             }
-            KeyCode::Up => self.step_search_participant(-1),
-            KeyCode::Down => self.step_search_participant(1),
-            KeyCode::PageUp => self.step_search_participant(-10),
-            KeyCode::PageDown => self.step_search_participant(10),
-            KeyCode::Home => self.select_search_participant(0),
-            KeyCode::End => self.select_search_participant(usize::MAX),
-            KeyCode::Backspace => self.search_backspace(),
-            KeyCode::Char('w') if control => self.search_delete_word(),
-            KeyCode::Char('u') if control => self.search_clear(),
-            KeyCode::Char(character)
-                if !control
-                    && !key.modifiers.contains(KeyModifiers::ALT)
-                    && !character.is_control() =>
-            {
+            Key::Up => self.step_search_participant(-1),
+            Key::Down => self.step_search_participant(1),
+            Key::PageUp => self.step_search_participant(-10),
+            Key::PageDown => self.step_search_participant(10),
+            Key::Home => self.select_search_participant(0),
+            Key::End => self.select_search_participant(usize::MAX),
+            Key::Backspace => self.search_backspace(),
+            Key::Char('w') if control => self.search_delete_word(),
+            Key::Char('u') if control => self.search_clear(),
+            Key::Char(character) if !control && !key.modifiers.alt && !character.is_control() => {
                 self.search_input(character);
             }
             _ => {}
@@ -5496,21 +5526,39 @@ impl App {
     /// from rendering, so a click can only land on something that was drawn.
     pub fn handle_mouse(
         &mut self,
-        kind: MouseEventKind,
+        kind: crossterm::event::MouseEventKind,
+        column: u16,
+        row: u16,
+        hits: &HitMap,
+    ) -> Action {
+        self.handle_mouse_input(crate::input::mouse_kind(kind), column, row, hits)
+    }
+
+    /// Renderer-neutral form of [`App::handle_mouse`].
+    pub fn handle_mouse_input(
+        &mut self,
+        kind: MouseKind,
         column: u16,
         row: u16,
         hits: &HitMap,
     ) -> Action {
         if self.startup.overlay_visible() {
+            if kind == MouseKind::Down(MouseButton::Left)
+                && hits
+                    .startup_read_only
+                    .is_some_and(|area| area.contains((column, row).into()))
+            {
+                return Action::OpenReadOnly;
+            }
             return Action::None;
         }
         // A wheel notch moves a few rows, the way a terminal usually scrolls.
         const WHEEL_ROWS: usize = 3;
         if self.chat_drawer.is_some() {
             match kind {
-                MouseEventKind::ScrollUp => self.drawer_step(-(WHEEL_ROWS as isize)),
-                MouseEventKind::ScrollDown => self.drawer_step(WHEEL_ROWS as isize),
-                MouseEventKind::Down(MouseButton::Left) => match hits.at(column, row) {
+                MouseKind::ScrollUp => self.drawer_step(-(WHEEL_ROWS as isize)),
+                MouseKind::ScrollDown => self.drawer_step(WHEEL_ROWS as isize),
+                MouseKind::Down(MouseButton::Left) => match hits.at(column, row) {
                     Some(Hit::DrawerChat(id)) => {
                         self.confirm_chat_drawer_id(Some(id));
                     }
@@ -5523,13 +5571,13 @@ impl App {
         }
         if self.help_open {
             match kind {
-                MouseEventKind::ScrollUp => {
+                MouseKind::ScrollUp => {
                     self.help_scroll = self.help_scroll.saturating_sub(WHEEL_ROWS);
                 }
-                MouseEventKind::ScrollDown => {
+                MouseKind::ScrollDown => {
                     self.help_scroll = (self.help_scroll + WHEEL_ROWS).min(HELP_ROW_COUNT - 1);
                 }
-                MouseEventKind::Down(MouseButton::Left | MouseButton::Right) => {
+                MouseKind::Down(MouseButton::Left | MouseButton::Right) => {
                     // Dismiss the modal, but never dispatch this click to the pane
                     // underneath it.
                     self.help_open = false;
@@ -5543,9 +5591,9 @@ impl App {
             // reach the sidebar (which would retarget the chat under it) or any
             // pane behind the panel.
             match kind {
-                MouseEventKind::ScrollUp => self.attachment_picker_step(-(WHEEL_ROWS as isize)),
-                MouseEventKind::ScrollDown => self.attachment_picker_step(WHEEL_ROWS as isize),
-                MouseEventKind::Down(MouseButton::Left) => match hits.at(column, row) {
+                MouseKind::ScrollUp => self.attachment_picker_step(-(WHEEL_ROWS as isize)),
+                MouseKind::ScrollDown => self.attachment_picker_step(WHEEL_ROWS as isize),
+                MouseKind::Down(MouseButton::Left) => match hits.at(column, row) {
                     Some(Hit::AttachmentPickerRow(index)) => {
                         if let Some(picker) = self.attachment_picker.as_mut() {
                             picker.selection = index.min(picker.candidates.len().saturating_sub(1));
@@ -5555,7 +5603,7 @@ impl App {
                     Some(Hit::CloseOverlay) => self.attachment_picker = None,
                     _ => {}
                 },
-                MouseEventKind::Down(MouseButton::Right) => self.attachment_picker = None,
+                MouseKind::Down(MouseButton::Right) => self.attachment_picker = None,
                 _ => {}
             }
             return Action::None;
@@ -5567,19 +5615,15 @@ impl App {
                 // Painted identities, not current row indices, own clicks. The
                 // outer Search modal still consumes events outside this picker.
                 match kind {
-                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    MouseKind::ScrollUp | MouseKind::ScrollDown
                         if hits
                             .popup
                             .is_some_and(|area| area.contains((column, row).into())) =>
                     {
-                        let step = if kind == MouseEventKind::ScrollUp {
-                            -1
-                        } else {
-                            1
-                        };
+                        let step = if kind == MouseKind::ScrollUp { -1 } else { 1 };
                         self.step_search_participant(step);
                     }
-                    MouseEventKind::Down(MouseButton::Left) => {
+                    MouseKind::Down(MouseButton::Left) => {
                         if let Some(Hit::SearchParticipant(filter)) = hits.at(column, row) {
                             self.commit_search_participant(filter);
                         }
@@ -5589,20 +5633,16 @@ impl App {
                 return Action::None;
             }
             match kind {
-                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                MouseKind::ScrollUp | MouseKind::ScrollDown => {
                     if hits
                         .popup
                         .is_some_and(|area| area.contains((column, row).into()))
                     {
-                        let step = if kind == MouseEventKind::ScrollUp {
-                            -1
-                        } else {
-                            1
-                        };
+                        let step = if kind == MouseKind::ScrollUp { -1 } else { 1 };
                         self.search_step(step);
                     }
                 }
-                MouseEventKind::Down(MouseButton::Left) => {
+                MouseKind::Down(MouseButton::Left) => {
                     if let Some(Hit::SearchRow(index)) = hits.at(column, row) {
                         self.search_select(index);
                         if self.begin_search_jump().is_some() {
@@ -5616,14 +5656,10 @@ impl App {
         }
         // Wheel ownership is resolved from the same painted layers as clicks.
         // Background panels must not receive a gesture through a popup.
-        if matches!(kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown)
+        if matches!(kind, MouseKind::ScrollUp | MouseKind::ScrollDown)
             && hits.overlay_contains(column, row)
         {
-            let step = if kind == MouseEventKind::ScrollUp {
-                -1
-            } else {
-                1
-            };
+            let step = if kind == MouseKind::ScrollUp { -1 } else { 1 };
             if hits
                 .context_menu
                 .is_some_and(|area| area.contains((column, row).into()))
@@ -5660,11 +5696,11 @@ impl App {
         }
         if self.sidebar_drag {
             match kind {
-                MouseEventKind::Drag(MouseButton::Left) => {
+                MouseKind::Drag(MouseButton::Left) => {
                     self.scroll_sidebar_to_row(row, hits);
                     return Action::None;
                 }
-                MouseEventKind::Up(MouseButton::Left) => {
+                MouseKind::Up(MouseButton::Left) => {
                     self.sidebar_drag = false;
                     return Action::None;
                 }
@@ -5672,21 +5708,21 @@ impl App {
             }
         }
         match kind {
-            MouseEventKind::ScrollUp => {
+            MouseKind::ScrollUp => {
                 if hits.sidebar.contains((column, row).into()) {
                     self.scroll_sidebar(-1, hits);
                 } else {
                     self.scroll_back(WHEEL_ROWS);
                 }
             }
-            MouseEventKind::ScrollDown => {
+            MouseKind::ScrollDown => {
                 if hits.sidebar.contains((column, row).into()) {
                     self.scroll_sidebar(1, hits);
                 } else {
                     self.scroll_forward(WHEEL_ROWS);
                 }
             }
-            MouseEventKind::Down(MouseButton::Right) => {
+            MouseKind::Down(MouseButton::Right) => {
                 if let Some(Hit::SidebarChat(id)) = hits.at(column, row) {
                     self.select_sidebar_chat(id.clone());
                     self.open_context_menu(id);
@@ -5694,7 +5730,7 @@ impl App {
                     self.close_context_menu();
                 }
             }
-            MouseEventKind::Down(MouseButton::Left) => match hits.at(column, row) {
+            MouseKind::Down(MouseButton::Left) => match hits.at(column, row) {
                 Some(Hit::ContactRow(index)) if self.contacts_open => {
                     self.contacts_selection = index;
                 }
@@ -5812,14 +5848,14 @@ impl App {
 
     /// Apply a terminal editing gesture to the filter query, so `Ctrl+W` and the
     /// rest behave the same there as in the composer.
-    fn edit_filter(&mut self, key: KeyEvent) -> bool {
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
+    fn edit_filter(&mut self, key: KeyInput) -> bool {
+        let control = key.modifiers.control;
+        let alt = key.modifiers.alt;
         let Some(query) = self.filter.as_mut() else {
             return false;
         };
         match key.code {
-            KeyCode::Backspace if control || alt => {
+            Key::Backspace if control || alt => {
                 let trimmed = query.trim_end();
                 let start = trimmed
                     .char_indices()
@@ -5828,10 +5864,10 @@ impl App {
                     .map_or(0, |(index, character)| index + character.len_utf8());
                 query.truncate(start);
             }
-            KeyCode::Backspace => {
+            Key::Backspace => {
                 query.pop();
             }
-            KeyCode::Char('w') if control || alt => {
+            Key::Char('w') if control || alt => {
                 let trimmed = query.trim_end();
                 let start = trimmed
                     .char_indices()
@@ -5840,8 +5876,8 @@ impl App {
                     .map_or(0, |(index, character)| index + character.len_utf8());
                 query.truncate(start);
             }
-            KeyCode::Char('u') if control => query.clear(),
-            KeyCode::Char(character) if !control && !alt => query.push(character),
+            Key::Char('u') if control => query.clear(),
+            Key::Char(character) if !control && !alt => query.push(character),
             _ => return false,
         }
         self.reset_sidebar_scroll();
@@ -6595,8 +6631,18 @@ fn capitalise(value: &str) -> String {
 /// The status shown in the header: the daemon connection when it is not healthy,
 /// otherwise the engine session. None when there is nothing worth showing.
 pub fn status_text(app: &App) -> Option<String> {
+    // Once this client was explicitly opened read-only, the status stays visible
+    // and does not start claiming a writable session after a later clean packet.
+    if app.startup.read_only() {
+        return Some("Read-only".to_owned());
+    }
     if !app.connection.is_empty() && app.connection != "Connected" {
         return Some(app.connection.clone());
+    }
+    // The selected chat's identity conflicted: the rest of the account sends,
+    // this chat does not. Shown as text so monochrome terminals carry it too.
+    if app.selected_blocked() {
+        return Some("Sending blocked".to_owned());
     }
     // A manual `/sync` is a real metadata operation and keeps its own label. A
     // burst of persisted inbound events is only "Updated": it never claims a
@@ -6634,6 +6680,9 @@ pub enum StatusTone {
 
 /// Session states that mean the engine needs the user's attention.
 pub fn status_tone(app: &App) -> StatusTone {
+    if app.startup.read_only() {
+        return StatusTone::Attention;
+    }
     if !app.connection.is_empty() && app.connection != "Connected" {
         return if matches!(
             app.connection_state,
@@ -6644,6 +6693,9 @@ pub fn status_tone(app: &App) -> StatusTone {
         } else {
             StatusTone::Failure
         };
+    }
+    if app.selected_blocked() {
+        return StatusTone::Attention;
     }
     if app.sync_requested || app.sync_in_flight {
         if matches!(app.session.trim(), "Failed" | "Blocked" | "Disconnected") {
@@ -6688,6 +6740,7 @@ mod tests {
     use bloom_domain::{
         ConversationKind, DeliveryState, Handle, HandleKind, MessageId, Participant, TransportId,
     };
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 
     fn draft_key(app: &mut App, code: KeyCode) {
         assert_eq!(
@@ -7975,25 +8028,40 @@ mod tests {
         assert_eq!(app.draft, "hello brave world");
 
         // Ctrl+W removes the trailing word up to the space before it.
-        assert!(app.edit_draft(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)));
+        assert!(app.edit_draft(crate::input::key_input(KeyEvent::new(
+            KeyCode::Char('w'),
+            KeyModifiers::CONTROL
+        ))));
         assert_eq!(app.draft, "hello brave ");
 
         // Alt+Backspace does the same, skipping the trailing space first.
-        app.edit_draft(KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT));
+        app.edit_draft(crate::input::key_input(KeyEvent::new(
+            KeyCode::Backspace,
+            KeyModifiers::ALT,
+        )));
         assert_eq!(app.draft, "hello ");
 
         // Word movement then Ctrl+K kills the rest of the line.
         app.draft = "alpha beta gamma".into();
         app.draft_cursor = 0;
-        app.edit_draft(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT));
+        app.edit_draft(crate::input::key_input(KeyEvent::new(
+            KeyCode::Right,
+            KeyModifiers::ALT,
+        )));
         assert_eq!(app.draft_cursor, 5, "Alt+Right moves a word forward");
-        app.edit_draft(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        app.edit_draft(crate::input::key_input(KeyEvent::new(
+            KeyCode::Char('k'),
+            KeyModifiers::CONTROL,
+        )));
         assert_eq!(app.draft, "alpha");
 
         // Ctrl+U clears everything before the cursor.
         app.draft = "alpha beta".into();
         app.draft_cursor = 5;
-        app.edit_draft(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        app.edit_draft(crate::input::key_input(KeyEvent::new(
+            KeyCode::Char('u'),
+            KeyModifiers::CONTROL,
+        )));
         assert_eq!(app.draft, " beta");
     }
 
@@ -10779,6 +10847,7 @@ mod tests {
             can_send: true,
             engine_ready: true,
             bounded_error: None,
+            blocked_conversations: Vec::new(),
         }
     }
 

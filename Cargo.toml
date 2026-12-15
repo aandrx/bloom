@@ -5,6 +5,7 @@ members = [
     "crates/bloom-domain",
     "crates/bloom-secrets",
     "crates/bloom-ipc",
+    "crates/bloom-client",
     "crates/bloom-transport",
     "apps/bloomd",
     "apps/bloom-tui",

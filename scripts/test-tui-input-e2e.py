@@ -191,6 +191,41 @@ class InputFlows(unittest.TestCase):
         self.assertEqual(self.fixture.persisted()['messages'], [],
                          'a startup Enter burst must not send the restored draft')
 
+    def test_identity_conflict_opens_saved_chat_and_never_sends_its_draft(self):
+        fixture = self.fixture
+        fixture.stop_daemon()
+        fixture.start_daemon('--startup-identity-conflict')
+        socket_path = str(fixture.socket_path)
+        alice = {'transport': 'openbubbles', 'value': 'alice@example.invalid'}
+        STATE['request'](socket_path, 'fixture_append_message',
+                         conversation_id=alice, text='SavedReadOnlyMessage')
+        STATE['request'](
+            socket_path, 'draft_save', key={'kind': 'conversation', 'owner': alice},
+            draft={'body': 'SavedReadOnlyDraft', 'cursor': 0,
+                   'pasted_body': False, 'uncertain': False}, revision=1,
+        )
+        before = fixture.persisted()
+        with HELPERS['isolated_environment']({
+            'BLOOM_SOCKET_PATH': socket_path,
+            'XDG_CONFIG_HOME': str(fixture.root / 'config'),
+            'XDG_STATE_HOME': str(fixture.root / 'state'),
+            'XDG_DATA_HOME': str(fixture.root / 'data'),
+            'NO_COLOR': '1',
+        }):
+            raw = SHOT['run_tui'](
+                [str(HELPERS['BINARY'])], 100, 30, [b'\r'], .2,
+                confirmation_label='Open read-only', confirmed_text='SavedReadOnlyMessage',
+            )
+        text = '\n'.join(SHOT['render'](raw, 100, 30).display)
+        self.assertIn('SavedReadOnlyMessage', text)
+        self.assertIn('SavedReadOnlyDraft', text)
+        self.assertIn('read-only', text.lower())
+        self.assertNotIn('Open read-only', text, 'the startup overlay must be dismissed')
+        after = fixture.persisted()
+        # This fake deliberately accepts send IPC, so a client bypass would add a row.
+        self.assertEqual(after['messages'], before['messages'])
+        self.assertEqual(after['drafts'], before['drafts'])
+
     def test_startup_checklist_blocks_burst_input_until_explicit_confirmation(self):
         fixture = self.fixture
         environment = {

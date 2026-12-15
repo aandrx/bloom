@@ -17,9 +17,9 @@ use bloom_domain::{
 use bloom_ipc::{
     DraftKey as IpcDraftKey, DraftLoad as IpcDraftLoad, DraftWriteOutcome as IpcDraftWriteOutcome,
     DurableDraft as IpcDurableDraft, Event, EventKind, HistoryCursor, MessageSearchHit,
-    ParticipantFilter, ProtocolError, ReadinessSnapshot,
+    ParticipantFilter, ProtocolError, ReadinessError, ReadinessSnapshot,
 };
-use bloom_transport::{TransportError, TransportEvent};
+use bloom_transport::{SyncOutcome, TransportError, TransportEvent};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -51,11 +51,22 @@ impl Backend {
     }
 }
 
+/// Chats one listing rejected for identity, and how many rows were rejected.
+#[derive(Clone, Debug, Default)]
+struct BlockedListing {
+    ids: Vec<ConversationId>,
+    rejected_rows: u32,
+}
+
 pub struct Service {
     store: Arc<Mutex<EncryptedStore>>,
     backend: Backend,
     hub: SubscriptionHub,
     readiness: Readiness,
+    /// Chats rejected for identity by the latest complete listing: `Some` with
+    /// at most [`bloom_ipc::MAX_BLOCKED_CONVERSATIONS`] IDs, or `None` when the
+    /// conflicts are too many or unresolvable and the gate must stay closed.
+    identity_blocked: Mutex<Option<BlockedListing>>,
 }
 
 impl Service {
@@ -70,6 +81,7 @@ impl Service {
             backend: Backend::Real(engine_slot(engine)),
             hub,
             readiness,
+            identity_blocked: Mutex::new(Some(BlockedListing::default())),
         }
     }
 
@@ -86,6 +98,7 @@ impl Service {
             backend: Backend::Real(engine),
             hub,
             readiness,
+            identity_blocked: Mutex::new(Some(BlockedListing::default())),
         }
     }
 
@@ -102,6 +115,7 @@ impl Service {
             backend: Backend::Real(engine),
             hub,
             readiness,
+            identity_blocked: Mutex::new(Some(BlockedListing::default())),
         }
     }
 
@@ -118,6 +132,7 @@ impl Service {
             backend: Backend::Demo,
             hub,
             readiness,
+            identity_blocked: Mutex::new(Some(BlockedListing::default())),
         }
     }
 
@@ -144,20 +159,8 @@ impl Service {
             self.readiness.finish(token, Finish::Unavailable);
             return;
         }
-        let result = engine.sync_conversations().await;
-        let finish = match result {
-            Ok((limited, count)) => {
-                if limited {
-                    Finish::Limited(count)
-                } else {
-                    Finish::Complete(count)
-                }
-            }
-            Err(TransportError::TransportUnavailable) => Finish::Unavailable,
-            Err(TransportError::Timeout) => Finish::Timeout,
-            Err(_) => Finish::Failed,
-        };
-        self.readiness.finish(token, finish);
+        let result = engine.sync_conversations_outcome().await;
+        let _ = self.finish_refresh(token, &result);
     }
 
     /// Clone the current engine out of the slot. The lock is released here, so no
@@ -425,17 +428,99 @@ impl Service {
         Ok(true)
     }
 
+    /// Log the bounded shape of a metadata row rejected for identity. Counts,
+    /// kinds and match type only; a failed read is reported, not retried.
+    fn log_identity_conflict_shape(&self, conversation: &Conversation) {
+        let store = self.store.lock().unwrap();
+        match store::identity_conflict_shape(&store, conversation) {
+            Ok(shape) => eprintln!("bloomd: identity conflict shape {shape}"),
+            Err(_) => eprintln!("bloomd: identity conflict shape unavailable"),
+        }
+    }
+
+    /// Whether a resolved send target, by its ID or any alias, is blocked.
+    fn target_blocked(&self, conversation: &Conversation) -> bool {
+        let mut ids = vec![&conversation.id];
+        ids.extend(conversation.aliases.iter());
+        self.readiness.is_blocked(&ids)
+    }
+
+    /// Add the chats a rejected row conflicted with to this listing's blocked
+    /// set. Exceeding the bound or failing to resolve them yields `None`.
+    fn extend_blocked(
+        &self,
+        blocked: Option<BlockedListing>,
+        conversation: &Conversation,
+    ) -> Option<BlockedListing> {
+        let mut blocked = blocked?;
+        let ids = {
+            let store = self.store.lock().unwrap();
+            store::identity_conflict_block_ids(&store, conversation).ok()?
+        };
+        for id in ids {
+            if !blocked.ids.contains(&id) {
+                blocked.ids.push(id);
+            }
+        }
+        blocked.rejected_rows = blocked.rejected_rows.saturating_add(1);
+        (blocked.ids.len() <= bloom_ipc::MAX_BLOCKED_CONVERSATIONS).then_some(blocked)
+    }
+
+    /// Apply one refresh result to readiness. A conflict-only listing whose
+    /// rejected chats fit the bound opens the gate with those chats blocked;
+    /// anything else keeps the existing result. Returns the rows a conflicted
+    /// listing may claim as persisted: none unless the conflict was scoped.
+    fn finish_refresh(
+        &self,
+        token: crate::readiness::ReadinessToken,
+        result: &Result<SyncOutcome, TransportError>,
+    ) -> u32 {
+        if let Ok(SyncOutcome::IdentityConflict { observed }) = result {
+            let blocked = self.identity_blocked.lock().unwrap().clone();
+            if let Some(blocked) = blocked.filter(|listing| !listing.ids.is_empty()) {
+                eprintln!(
+                    "bloomd: identity conflict scoped rows={} conversation_ids={}; other chats stay sendable",
+                    blocked.rejected_rows,
+                    blocked.ids.len()
+                );
+                // Claim only the rows that were actually persisted.
+                let persisted = observed.saturating_sub(blocked.rejected_rows);
+                self.readiness.finish_scoped(token, persisted, blocked.ids);
+                return persisted;
+            }
+        }
+        let finish = match result {
+            Ok(outcome) => sync_finish(*outcome),
+            Err(TransportError::TransportUnavailable) => Finish::Unavailable,
+            Err(TransportError::Timeout) => Finish::Timeout,
+            Err(_) => Finish::Failed,
+        };
+        self.readiness.finish(token, finish);
+        0
+    }
+
     pub async fn persist_events(
         self: Arc<Self>,
         mut events: tokio::sync::mpsc::Receiver<TransportEvent>,
     ) {
         let mut conversation_persistence_failed = false;
+        let mut conversation_identity_conflict = false;
+        // Chats this listing rejected for identity; `None` once they exceed the
+        // bound or cannot be resolved, which keeps the global gate closed.
+        let mut listing_blocked: Option<BlockedListing> = Some(BlockedListing::default());
         while let Some(event) = events.recv().await {
             if let TransportEvent::ConversationSyncComplete { completion } = &event {
                 if conversation_persistence_failed {
                     completion.mark_persistence_failed();
+                } else if conversation_identity_conflict {
+                    completion.mark_identity_conflict();
                 }
+                // Hand this listing's set over before the completion is
+                // acknowledged, so the waiting refresh reads the current set.
+                *self.identity_blocked.lock().unwrap() =
+                    listing_blocked.replace(BlockedListing::default());
                 conversation_persistence_failed = false;
+                conversation_identity_conflict = false;
             }
             let is_conversation = matches!(&event, TransportEvent::Conversation { .. });
             let reconnect_candidate = matches!(
@@ -450,9 +535,27 @@ impl Service {
                 Ok(persisted) => persisted,
                 Err(error) => {
                     if is_conversation {
-                        conversation_persistence_failed = true;
+                        match &error {
+                            store::StoreError::IdentityConflict(_) => {
+                                conversation_identity_conflict = true;
+                            }
+                            _ => conversation_persistence_failed = true,
+                        }
                     }
-                    eprintln!("bloomd: dropping event that failed to persist: {error}");
+                    let source = if is_conversation {
+                        "metadata row"
+                    } else {
+                        "event"
+                    };
+                    eprintln!("bloomd: dropping {source} that failed to persist: {error}");
+                    if let (
+                        store::StoreError::IdentityConflict(_),
+                        TransportEvent::Conversation { conversation },
+                    ) = (&error, &event)
+                    {
+                        self.log_identity_conflict_shape(conversation);
+                        listing_blocked = self.extend_blocked(listing_blocked, conversation);
+                    }
                     false
                 }
             };
@@ -556,16 +659,26 @@ impl RequestHandler for Service {
     fn list_conversations(&self) -> HandlerFuture<'_, Vec<Conversation>> {
         Box::pin(async move {
             let mut store = self.store.lock().unwrap();
-            let linked = match store::reconcile_stored_direct_conversations(&mut store) {
-                Ok(linked) => linked,
-                Err(error) => {
-                    eprintln!(
-                        "bloomd: direct identity reconciliation failed during listing: {error}"
-                    );
-                    return Err(ProtocolError::Internal);
-                }
-            };
-            log_identity_links(linked);
+            // An identity conflict already proved that automatic linking would
+            // rewrite a row the refresh refused. Read the existing rows without
+            // running that reconciliation again.
+            // A scoped conflict blocks a few chats but proves the same thing, so it
+            // skips reconciliation too: linking a blocked row would be a guessed merge.
+            let snapshot = self.readiness.snapshot();
+            if snapshot.bounded_error != Some(ReadinessError::IdentityConflict)
+                && snapshot.blocked_conversations.is_empty()
+            {
+                let linked = match store::reconcile_stored_direct_conversations(&mut store) {
+                    Ok(linked) => linked,
+                    Err(error) => {
+                        eprintln!(
+                            "bloomd: direct identity reconciliation failed during listing: {error}"
+                        );
+                        return Err(ProtocolError::Internal);
+                    }
+                };
+                log_identity_links(linked);
+            }
             let mut conversations =
                 store::list_conversations(&store).map_err(|_| ProtocolError::Internal)?;
             // The engine's listing carries no message text, so the preview comes
@@ -597,31 +710,23 @@ impl RequestHandler for Service {
                 self.readiness.finish(token, Finish::Unavailable);
                 return Err(ProtocolError::NotReady);
             }
-            let result = engine.sync_conversations().await;
-            let finish = match result {
-                Ok((limited, count)) => {
-                    if limited {
-                        Finish::Limited(count)
-                    } else {
-                        Finish::Complete(count)
-                    }
-                }
-                Err(TransportError::TransportUnavailable) => Finish::Unavailable,
-                Err(TransportError::Timeout) => Finish::Timeout,
-                Err(_) => Finish::Failed,
-            };
-            self.readiness.finish(token, finish);
-            let (limited, count) = result.map_err(map_transport_error)?;
+            let result = engine.sync_conversations_outcome().await;
+            let claimed = self.finish_refresh(token, &result);
+            let outcome = result.map_err(map_transport_error)?;
             // The engine resolves only after its ordered completion marker is persisted and
             // the conversation-list refresh event has been published.
-            Ok((
-                if limited {
-                    bloom_ipc::ConversationSyncStatus::Limited
-                } else {
-                    bloom_ipc::ConversationSyncStatus::Complete
-                },
-                count,
-            ))
+            Ok(match outcome {
+                SyncOutcome::Complete { observed } => {
+                    (bloom_ipc::ConversationSyncStatus::Complete, observed)
+                }
+                SyncOutcome::Limited { observed } => {
+                    (bloom_ipc::ConversationSyncStatus::Limited, observed)
+                }
+                // Report persisted rows only, matching readiness.
+                SyncOutcome::IdentityConflict { .. } => {
+                    (bloom_ipc::ConversationSyncStatus::IdentityConflict, claimed)
+                }
+            })
         })
     }
 
@@ -774,6 +879,10 @@ impl RequestHandler for Service {
                     }
                 }
             };
+            // The address can resolve to a chat whose identity conflicted.
+            if self.target_blocked(&conversation) {
+                return Err(ProtocolError::ConversationBlocked);
+            }
             let recipients = vec![recipient];
             let message_id = engine
                 .send_text(&recipients, Some(&conversation.remote_id), &text)
@@ -836,9 +945,15 @@ impl RequestHandler for Service {
             if !self.readiness.can_send() {
                 return Err(ProtocolError::NotReady);
             }
+            if self.readiness.is_blocked(&[&conversation_id]) {
+                return Err(ProtocolError::ConversationBlocked);
+            }
             let generation = self.readiness.current_generation();
             let (text, recipients, conversation) =
                 self.send_blocking_prepare(&conversation_id, &body)?;
+            if self.target_blocked(&conversation) {
+                return Err(ProtocolError::ConversationBlocked);
+            }
 
             let engine = self.current_engine().ok_or(ProtocolError::Unsupported)?;
             if engine.generation() != generation {
@@ -904,9 +1019,15 @@ impl RequestHandler for Service {
             if !self.readiness.can_send() {
                 return Err(ProtocolError::NotReady);
             }
+            if self.readiness.is_blocked(&[&conversation_id]) {
+                return Err(ProtocolError::ConversationBlocked);
+            }
             let generation = self.readiness.current_generation();
             let (name, byte_len) = outgoing_attachment_file(&path)?;
             let (recipients, conversation) = self.send_targets(&conversation_id)?;
+            if self.target_blocked(&conversation) {
+                return Err(ProtocolError::ConversationBlocked);
+            }
 
             let engine = self.current_engine().ok_or(ProtocolError::Unsupported)?;
             if engine.generation() != generation {
@@ -1074,6 +1195,16 @@ fn map_draft_store_error(error: store::StoreError) -> ProtocolError {
     match error {
         store::StoreError::InvalidDraft => ProtocolError::InvalidRequest,
         _ => ProtocolError::Internal,
+    }
+}
+
+fn sync_finish(outcome: SyncOutcome) -> Finish {
+    match outcome {
+        SyncOutcome::Complete { observed } => Finish::Complete(observed),
+        SyncOutcome::Limited { observed } => Finish::Limited(observed),
+        // The rejected row cannot be counted as persisted, so no observed count
+        // is claimed for a conflict-only result.
+        SyncOutcome::IdentityConflict { .. } => Finish::IdentityConflict(0),
     }
 }
 
@@ -1261,7 +1392,7 @@ mod sync_barrier_tests {
     }
 
     #[tokio::test]
-    async fn sync_ack_reports_conversation_persistence_failure_without_refresh() {
+    async fn sync_ack_reports_nonconflict_metadata_failure_without_refresh() {
         let directory = tempfile::tempdir().unwrap();
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let store = Arc::new(Mutex::new(
@@ -1300,13 +1431,15 @@ mod sync_barrier_tests {
                 conversation: direct.clone(),
             })
             .unwrap();
-        let conflicting_group = Conversation {
+        // A non-conflict metadata error must still fail the sync hard. A Tel handle
+        // with no digits makes identity normalization fail before any row mutation.
+        let malformed = Conversation {
             id: direct.id,
-            remote_id: "group-chat".into(),
-            kind: ConversationKind::Group,
+            remote_id: "malformed-chat".into(),
+            kind: ConversationKind::Direct,
             title: None,
             participants: vec![Participant {
-                handle: person,
+                handle: Handle::new(HandleKind::Tel, "not-a-number").unwrap(),
                 display_name: None,
                 is_me: false,
             }],
@@ -1321,7 +1454,7 @@ mod sync_barrier_tests {
         let wait_for_completion = completion.clone();
         events_tx
             .send(TransportEvent::Conversation {
-                conversation: conflicting_group,
+                conversation: malformed,
             })
             .await
             .unwrap();
@@ -1336,6 +1469,7 @@ mod sync_barrier_tests {
             .await
             .expect("failed row still releases the sync waiter");
         assert!(wait_for_completion.persistence_failed());
+        assert_eq!(wait_for_completion.identity_conflicts(), 0);
         assert!(
             tokio::time::timeout(Duration::from_millis(20), subscriber.recv())
                 .await

@@ -245,6 +245,7 @@ impl FakeDaemon {
                                         can_send: true,
                                         engine_ready: true,
                                         bounded_error: None,
+                                        blocked_conversations: Vec::new(),
                                     };
                                     let _ = write_response(
                                         &mut stream,
@@ -629,6 +630,7 @@ fn readiness(
         can_send: phase == ReadinessPhase::Ready && outcome == Some(ReadinessOutcome::Complete),
         engine_ready: true,
         bounded_error: None,
+        blocked_conversations: Vec::new(),
     }
 }
 

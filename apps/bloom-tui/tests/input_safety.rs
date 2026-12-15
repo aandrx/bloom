@@ -2,7 +2,9 @@ use bloom_domain::{ConversationId, TransportId};
 use bloom_ipc::{ReadinessError, ReadinessOutcome, ReadinessPhase, ReadinessSnapshot};
 use bloom_tui::app::{Action, App, Focus};
 use bloom_tui::startup::StartupState;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use bloom_tui::ui;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::{backend::TestBackend, Terminal};
 
 fn chat() -> ConversationId {
     ConversationId::new(TransportId::new("test").unwrap(), "a").unwrap()
@@ -203,6 +205,7 @@ fn startup_failure_offers_retry_and_quit_without_skipping() {
         can_send: false,
         engine_ready: true,
         bounded_error: Some(ReadinessError::Timeout),
+        blocked_conversations: Vec::new(),
     });
     assert_eq!(enter(&mut app), Action::RetryStartup);
     assert_eq!(
@@ -235,6 +238,7 @@ fn startup_confirmation_requires_all_five_checks_and_is_explicit() {
         can_send: true,
         engine_ready: true,
         bounded_error: None,
+        blocked_conversations: Vec::new(),
     });
     app.observe_startup_snapshot();
     assert_eq!(enter(&mut app), Action::None);
@@ -243,6 +247,135 @@ fn startup_confirmation_requires_all_five_checks_and_is_explicit() {
     assert_eq!(app.draft, "keep me");
     assert!(app.open_bloom());
     assert!(app.startup.opened());
+}
+
+fn identity_conflict_readiness() -> ReadinessSnapshot {
+    ReadinessSnapshot {
+        generation: 1,
+        operation: 1,
+        revision: 1,
+        phase: ReadinessPhase::Limited,
+        outcome: Some(ReadinessOutcome::Limited),
+        observed_records: 0,
+        can_send: false,
+        engine_ready: true,
+        bounded_error: Some(ReadinessError::IdentityConflict),
+        blocked_conversations: Vec::new(),
+    }
+}
+
+fn startup_app_with_identity_conflict() -> App {
+    let mut app = App {
+        startup: StartupState::loading(),
+        selected: Some(chat()),
+        draft: "keep me".into(),
+        draft_cursor: 7,
+        ..Default::default()
+    };
+    app.observe_startup_connection(bloom_tui::daemon::ConnectionState::Connected);
+    app.observe_startup_readiness(identity_conflict_readiness());
+    app.observe_startup_snapshot();
+    app.observe_startup_draft_ready();
+    app
+}
+
+#[test]
+fn identity_conflict_needs_explicit_read_only_confirmation_by_keyboard() {
+    let mut app = startup_app_with_identity_conflict();
+    assert!(app.startup.can_confirm_read_only());
+    assert_eq!(enter(&mut app), Action::OpenReadOnly);
+    assert_eq!(app.draft, "keep me");
+    assert!(app.open_bloom_read_only());
+    assert!(app.startup.read_only());
+    assert!(!app.outbound_allowed());
+}
+
+#[test]
+fn mouse_uses_the_painted_read_only_hitbox() {
+    let mut app = startup_app_with_identity_conflict();
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let mut hits = ui::HitMap::default();
+    terminal
+        .draw(|frame| hits = ui::render(frame, &app))
+        .unwrap();
+    let area = hits
+        .startup_read_only
+        .expect("read-only confirmation has a painted hitbox");
+    let action = app.handle_mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x + area.width / 2,
+        area.y,
+        &hits,
+    );
+    assert_eq!(action, Action::OpenReadOnly);
+    assert!(app.open_bloom_read_only());
+    assert!(app.startup.read_only());
+}
+
+#[test]
+fn read_only_stays_sticky_when_a_newer_ready_arrives() {
+    let mut app = startup_app_with_identity_conflict();
+    assert!(app.open_bloom_read_only());
+    app.observe_startup_readiness(ReadinessSnapshot {
+        generation: 1,
+        operation: 2,
+        revision: 2,
+        phase: ReadinessPhase::Ready,
+        outcome: Some(ReadinessOutcome::Complete),
+        observed_records: 0,
+        can_send: true,
+        engine_ready: true,
+        bounded_error: None,
+        blocked_conversations: Vec::new(),
+    });
+    assert!(app.startup.opened());
+    assert!(app.startup.read_only());
+    assert!(!app.startup.can_send());
+    assert!(!app.outbound_allowed());
+
+    let before = app.draft.clone();
+    assert_eq!(enter(&mut app), Action::None);
+    assert_eq!(app.draft, before);
+    assert!(app.pending_send_attempt.is_none());
+    assert!(app.pending_attachment_send.is_none());
+
+    app.draft = "/new".into();
+    assert_eq!(enter(&mut app), Action::None);
+    assert!(!app.new_conversation);
+    app.draft = "/attach /tmp/report.txt".into();
+    assert_eq!(enter(&mut app), Action::None);
+    assert!(app.pending_attachment_send.is_none());
+}
+
+#[test]
+fn ordinary_limited_and_hard_failures_do_not_offer_read_only() {
+    for bounded in [ReadinessError::Limited, ReadinessError::Timeout] {
+        let mut app = App {
+            startup: StartupState::loading(),
+            selected: Some(chat()),
+            draft: "keep me".into(),
+            ..Default::default()
+        };
+        app.observe_startup_connection(bloom_tui::daemon::ConnectionState::Connected);
+        app.observe_startup_readiness(ReadinessSnapshot {
+            generation: 1,
+            operation: 1,
+            revision: 1,
+            phase: ReadinessPhase::Limited,
+            outcome: Some(ReadinessOutcome::Limited),
+            observed_records: 0,
+            can_send: false,
+            engine_ready: true,
+            bounded_error: Some(bounded),
+            blocked_conversations: Vec::new(),
+        });
+        app.observe_startup_snapshot();
+        app.observe_startup_draft_ready();
+        assert!(!app.startup.can_confirm_read_only());
+        assert_eq!(enter(&mut app), Action::RetryStartup);
+        assert_eq!(app.draft, "keep me");
+    }
 }
 
 #[test]
@@ -266,4 +399,110 @@ fn manual_sync_closes_all_three_outbound_intents_without_mutating_them() {
     assert_eq!(enter(&mut app), Action::None);
     assert!(app.pending_attachment_send.is_none());
     assert!(app.attachment_send_in_flight.is_none());
+}
+
+fn other_chat() -> ConversationId {
+    ConversationId::new(TransportId::new("test").unwrap(), "b").unwrap()
+}
+
+/// A daemon-scoped identity conflict: the gate is open and only `chat()` is
+/// blocked.
+fn scoped_conflict_app() -> App {
+    let mut app = App {
+        startup: StartupState::loading(),
+        selected: Some(chat()),
+        draft: "keep me".into(),
+        draft_cursor: 7,
+        ..Default::default()
+    };
+    app.observe_startup_connection(bloom_tui::daemon::ConnectionState::Connected);
+    app.observe_startup_readiness(ReadinessSnapshot {
+        generation: 1,
+        operation: 1,
+        revision: 1,
+        phase: ReadinessPhase::Ready,
+        outcome: Some(ReadinessOutcome::Complete),
+        observed_records: 1,
+        can_send: true,
+        engine_ready: true,
+        bounded_error: None,
+        blocked_conversations: vec![chat()],
+    });
+    app.observe_startup_snapshot();
+    app.observe_startup_draft_ready();
+    app
+}
+
+#[test]
+fn scoped_conflict_opens_normally_and_blocks_only_that_chat() {
+    let mut app = scoped_conflict_app();
+    assert!(!app.startup.can_confirm_read_only(), "no read-only detour");
+    assert_eq!(enter(&mut app), Action::OpenBloom);
+    assert!(app.open_bloom());
+    assert!(!app.startup.read_only());
+    assert!(app.outbound_allowed(), "the account stays sendable");
+
+    // The blocked chat refuses without consuming or moving the draft.
+    assert!(app.selected_blocked());
+    assert_eq!(
+        bloom_tui::app::status_text(&app).as_deref(),
+        Some("Sending blocked")
+    );
+    assert_eq!(enter(&mut app), Action::None);
+    assert_eq!(app.draft, "keep me");
+    assert_eq!(app.draft_cursor, 7);
+    assert!(app.pending_send_attempt.is_none());
+    assert!(app
+        .notice
+        .as_deref()
+        .is_some_and(|notice| notice.contains("blocked") && notice.contains("Nothing was sent")));
+
+    // `/attach` is refused for the blocked chat as well.
+    app.draft = "/attach /tmp/synthetic.txt".into();
+    app.draft_cursor = app.draft.len();
+    assert_eq!(enter(&mut app), Action::None);
+    assert!(app.pending_attachment_send.is_none());
+    assert!(app.attachment_send_in_flight.is_none());
+
+    // Any other chat sends normally and shows no blocked status.
+    app.selected = Some(other_chat());
+    app.draft = "synthetic hello".into();
+    app.draft_cursor = app.draft.len();
+    assert!(!app.selected_blocked());
+    assert_ne!(
+        bloom_tui::app::status_text(&app).as_deref(),
+        Some("Sending blocked")
+    );
+    assert!(matches!(
+        enter(&mut app),
+        Action::SendMessage { conversation, body, .. }
+            if conversation == other_chat() && body == "synthetic hello"
+    ));
+}
+
+#[test]
+fn scoped_block_follows_an_alias_of_the_blocked_chat() {
+    let mut app = scoped_conflict_app();
+    assert!(app.open_bloom());
+    let canonical = other_chat();
+    app.conversations = vec![bloom_domain::Conversation {
+        id: canonical.clone(),
+        remote_id: "b".into(),
+        kind: bloom_domain::ConversationKind::Direct,
+        title: None,
+        participants: Vec::new(),
+        created_at: 0,
+        last_message_at: None,
+        aliases: vec![chat()],
+        preview: None,
+    }];
+    assert!(
+        app.conversation_blocked(&canonical),
+        "canonical row of a blocked alias"
+    );
+    app.selected = Some(canonical);
+    app.draft = "synthetic".into();
+    app.draft_cursor = app.draft.len();
+    assert_eq!(enter(&mut app), Action::None);
+    assert_eq!(app.draft, "synthetic");
 }

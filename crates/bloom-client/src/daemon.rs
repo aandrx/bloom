@@ -48,7 +48,7 @@ impl Drop for AbortOnDrop {
 }
 
 /// Order reads and live events by when they began, not when their IPC finishes.
-pub(crate) fn next_revision() -> u64 {
+pub fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, Ordering::SeqCst)
 }
 

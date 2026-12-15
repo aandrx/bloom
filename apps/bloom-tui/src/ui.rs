@@ -61,7 +61,7 @@ const LIGHT: Palette = Palette {
     rule: Color::Rgb(199, 199, 199),
     text: Color::Rgb(0, 0, 0),
     muted: Color::Rgb(104, 104, 104),
-    cyan: Color::Rgb(0, 117, 138),
+    cyan: Color::Rgb(0, 106, 125),
     green: Color::Rgb(40, 117, 47),
     yellow: Color::Rgb(128, 78, 0),
     magenta: Color::Rgb(130, 60, 170),
@@ -2251,6 +2251,8 @@ pub struct HitMap {
     pub header_settings: Option<Rect>,
     pub header_help: Option<Rect>,
     pub header_chats: Option<Rect>,
+    /// The startup overlay's explicit read-only confirmation target.
+    pub startup_read_only: Option<Rect>,
     pub drawer: Option<Rect>,
     pub close_drawer: Option<Rect>,
     pub drawer_rows: Vec<(Rect, bloom_domain::ConversationId)>,
@@ -2694,7 +2696,9 @@ fn startup_spinner(app: &App) -> &'static str {
     if app.startup.retrying() {
         return spinner_frame(app.frame);
     }
-    if app.startup.can_confirm() {
+    if app.startup.can_confirm_read_only()
+        || (app.startup.can_confirm() && !app.startup.read_only())
+    {
         return "✓";
     }
     if app.startup.failure().is_some() {
@@ -2704,7 +2708,7 @@ fn startup_spinner(app: &App) -> &'static str {
 }
 
 fn render_startup(frame: &mut Frame<'_>, app: &App, area: Rect, palette: Palette) -> HitMap {
-    let hits = HitMap::default();
+    let mut hits = HitMap::default();
     let width = area.width.min(72);
     let height = area.height.min(20);
     let card = Rect::new(
@@ -2731,20 +2735,55 @@ fn render_startup(frame: &mut Frame<'_>, app: &App, area: Rect, palette: Palette
     }
     let checks = app.startup.checks();
     let compact = content.height < 16;
+    let read_only_ready = app.startup.can_confirm_read_only();
+    let normal_ready = app.startup.can_confirm() && !app.startup.read_only();
+    let body = if read_only_ready && content.height > 0 {
+        Rect::new(
+            content.x,
+            content.y,
+            content.width,
+            content.height.saturating_sub(1),
+        )
+    } else {
+        content
+    };
     let mut lines: Vec<Line<'static>> = Vec::new();
+    let title = if read_only_ready {
+        "Read-only startup"
+    } else if app.startup.read_only() {
+        "Preparing Bloom · Read-only"
+    } else {
+        "Preparing Bloom"
+    };
     lines.push(Line::from(Span::styled(
-        "Preparing Bloom",
+        title,
         Style::default()
-            .fg(palette.cyan)
+            .fg(if app.startup.read_only() {
+                palette.yellow
+            } else {
+                palette.cyan
+            })
             .add_modifier(Modifier::BOLD),
     )));
-    lines.push(Line::from(format!(
-        "{}  {}/5 checks · {} records",
-        startup_spinner(app),
-        app.startup.completed_checks(),
-        app.startup.observed_records()
-    )));
-    if compact {
+    if read_only_ready {
+        lines.push(Line::from(""));
+        lines.push(Line::from(if app.startup.read_only() {
+            "This window was opened read-only."
+        } else {
+            "Some account metadata conflicts were rejected."
+        }));
+        lines.push(Line::from(
+            "Saved chats are available. Messaging is disabled.",
+        ));
+    } else {
+        lines.push(Line::from(format!(
+            "{}  {}/5 checks · {} records",
+            startup_spinner(app),
+            app.startup.completed_checks(),
+            app.startup.observed_records()
+        )));
+    }
+    if !read_only_ready && compact {
         if let Some(failure) = app.startup.failure() {
             lines.push(Line::from(Span::styled(
                 failure.message(),
@@ -2764,7 +2803,7 @@ fn render_startup(frame: &mut Frame<'_>, app: &App, area: Rect, palette: Palette
                     Span::styled((*label).to_owned(), style),
                 ]));
             }
-            if app.startup.can_confirm() {
+            if normal_ready {
                 lines.push(Line::from(Span::styled(
                     "Open Bloom (Enter)",
                     Style::default()
@@ -2773,7 +2812,7 @@ fn render_startup(frame: &mut Frame<'_>, app: &App, area: Rect, palette: Palette
                 )));
             }
         }
-    } else {
+    } else if !read_only_ready {
         lines.push(Line::from(""));
         for (label, done) in CHECK_LABELS.iter().zip(checks) {
             let marker = if done { "✓" } else { "○" };
@@ -2800,7 +2839,7 @@ fn render_startup(frame: &mut Frame<'_>, app: &App, area: Rect, palette: Palette
             )));
             lines.push(Line::from(""));
             lines.push(Line::from("Retry (r)    Quit (q)"));
-        } else if app.startup.can_confirm() {
+        } else if normal_ready {
             lines.push(Line::from(""));
             lines.push(Line::from("Your initial list is persisted locally."));
             lines.push(Line::from(
@@ -2827,8 +2866,25 @@ fn render_startup(frame: &mut Frame<'_>, app: &App, area: Rect, palette: Palette
         Paragraph::new(lines)
             .style(Style::default().bg(palette.surface).fg(palette.text))
             .wrap(Wrap { trim: true }),
-        content,
+        body,
     );
+    if read_only_ready && content.height > 0 && content.width > 0 {
+        let area = Rect::new(
+            content.x,
+            content.y + content.height.saturating_sub(1),
+            content.width,
+            1,
+        );
+        frame.render_widget(
+            Paragraph::new("Open read-only (Enter)").style(
+                Style::default()
+                    .fg(palette.yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            area,
+        );
+        hits.startup_read_only = Some(area);
+    }
     hits
 }
 
@@ -2900,6 +2956,19 @@ fn render_cached_with_mode(
             render_composer_layout(frame, &layout, muted, palette, palette.input_surface);
         }
         let help = render_help(frame, app, inner, palette);
+        if app.startup.read_only() && inner.width > 0 && inner.height > 1 {
+            // The ordinary header is not painted in this fallback. Keep the
+            // status visible without covering a one-row composer's hit targets.
+            let status = Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1);
+            frame.render_widget(
+                Paragraph::new(truncate_display_graphemes(
+                    "Read-only",
+                    inner.width as usize,
+                ))
+                .style(Style::default().fg(palette.yellow).bg(palette.surface)),
+                status,
+            );
+        }
         let mut hits = HitMap {
             help,
             composer: layout.input,
@@ -3218,15 +3287,23 @@ fn render_cached_with_mode(
 
     let status_text = status_text(app).map(|status| {
         let tone = status_tone(app);
-        let label = match app.connection_state {
-            crate::daemon::ConnectionState::Disconnected => {
-                format!("{} Offline", spinner_frame(app.frame))
+        let label = if app.startup.read_only() {
+            match app.connection_state {
+                crate::daemon::ConnectionState::Disconnected => "Read-only · Offline".to_owned(),
+                crate::daemon::ConnectionState::Connecting => "Read-only · Connecting".to_owned(),
+                _ => status,
             }
-            crate::daemon::ConnectionState::Connecting => {
-                format!("{} Connecting", spinner_frame(app.frame))
+        } else {
+            match app.connection_state {
+                crate::daemon::ConnectionState::Disconnected => {
+                    format!("{} Offline", spinner_frame(app.frame))
+                }
+                crate::daemon::ConnectionState::Connecting => {
+                    format!("{} Connecting", spinner_frame(app.frame))
+                }
+                _ if status == "Syncing" => format!("{} Syncing", spinner_frame(app.frame)),
+                _ => status,
             }
-            _ if status == "Syncing" => format!("{} Syncing", spinner_frame(app.frame)),
-            _ => status,
         };
         (label, tone)
     });
@@ -3525,6 +3602,28 @@ fn render_cached_with_mode(
                 if message.from_me {
                     body_style = body_style.bg(message_surface);
                 }
+                // An outgoing message is a band: every row it owns, including
+                // body continuation lines and notes, runs to the transcript edge.
+                let band = |mut spans: Vec<Span<'static>>, width: usize| {
+                    if message.from_me && width < transcript_width {
+                        spans.push(Span::styled(
+                            " ".repeat(transcript_width - width),
+                            Style::default().bg(message_surface),
+                        ));
+                    }
+                    Line::from(spans)
+                };
+                // A line break inside a span is not drawn by the terminal, so each
+                // body line becomes its own row; blank lines are kept as written.
+                let mut body_lines = text
+                    .split('\n')
+                    .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
+                    .collect::<Vec<_>>();
+                let text = body_lines.pop().unwrap_or_default();
+                for line in body_lines {
+                    let width = unicode_width::UnicodeWidthStr::width(line.as_str());
+                    lines.push(band(vec![Span::styled(line, body_style)], width));
+                }
                 let mut body_width = unicode_width::UnicodeWidthStr::width(text.as_str());
                 let mut body = vec![Span::styled(text, body_style)];
                 if message.from_me {
@@ -3536,21 +3635,22 @@ fn render_cached_with_mode(
                         DeliveryState::Read => "✓\u{00a0}read",
                         DeliveryState::Failed => "failed",
                     };
+                    // Pending states use the readable secondary colour rather than
+                    // terminal dimming, which fell to about 2:1. Confirmed states
+                    // are green and bold; a failure is red, bold and underlined,
+                    // so monochrome terminals still tell all of them apart by word
+                    // and weight.
                     let state_style = match message.delivery {
-                        DeliveryState::Queued => Style::default().add_modifier(Modifier::DIM),
-                        DeliveryState::Sent => Style::default().add_modifier(Modifier::DIM),
-                        DeliveryState::Delivered | DeliveryState::Read => {
-                            Style::default().add_modifier(Modifier::BOLD)
+                        DeliveryState::Queued | DeliveryState::Sent => {
+                            Style::default().fg(palette.muted)
                         }
-                        DeliveryState::Failed => {
-                            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-                        }
+                        DeliveryState::Delivered | DeliveryState::Read => Style::default()
+                            .fg(palette.green)
+                            .add_modifier(Modifier::BOLD),
+                        DeliveryState::Failed => Style::default()
+                            .fg(palette.red)
+                            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
                     }
-                    .fg(if state.starts_with('✓') {
-                        palette.green
-                    } else {
-                        palette.muted
-                    })
                     .bg(message_surface);
                     let state_width = unicode_width::UnicodeWidthStr::width(state);
                     body.extend([
@@ -3558,20 +3658,15 @@ fn render_cached_with_mode(
                         Span::styled(state, state_style),
                     ]);
                     body_width += 2 + state_width;
-                    if body_width < transcript_width {
-                        body.push(Span::styled(
-                            " ".repeat(transcript_width - body_width),
-                            Style::default().bg(message_surface),
-                        ));
-                    }
                 }
-                lines.push(Line::from(body));
+                lines.push(band(body, body_width));
                 if let Some(note) = mutation_note(message) {
                     let mut style = Style::default().fg(palette.muted);
                     if message.from_me {
                         style = style.bg(message_surface);
                     }
-                    lines.push(Line::from(Span::styled(note, style)));
+                    let width = unicode_width::UnicodeWidthStr::width(note);
+                    lines.push(band(vec![Span::styled(note, style)], width));
                 }
                 if let Some(summary) = reaction_summary(message) {
                     // Styled as transcript secondary text so it sits under the body
@@ -3581,7 +3676,8 @@ fn render_cached_with_mode(
                     if message.from_me {
                         style = style.bg(message_surface);
                     }
-                    lines.push(Line::from(Span::styled(summary, style)));
+                    let width = unicode_width::UnicodeWidthStr::width(summary.as_str());
+                    lines.push(band(vec![Span::styled(summary, style)], width));
                 }
             }
         }
@@ -4165,14 +4261,23 @@ fn render_chat_drawer(frame: &mut Frame<'_>, app: &App, area: Rect, palette: Pal
     let rows = app.drawer_conversations();
     let selected = app.drawer_selection();
     let close_width = if pane.width >= 18 { 9 } else { 0 };
+    let drawer_title = if app.startup.read_only() {
+        format!("Read-only · Chats · {}", rows.len())
+    } else {
+        format!("Chats · {}", rows.len())
+    };
     frame.render_widget(
         Paragraph::new(truncate_with_ellipsis(
-            &format!("Chats · {}", rows.len()),
+            &drawer_title,
             pane.width.saturating_sub(close_width) as usize,
         ))
         .style(
             Style::default()
-                .fg(palette.text)
+                .fg(if app.startup.read_only() {
+                    palette.yellow
+                } else {
+                    palette.text
+                })
                 .add_modifier(Modifier::BOLD),
         ),
         Rect::new(pane.x, pane.y, pane.width.saturating_sub(close_width), 1),

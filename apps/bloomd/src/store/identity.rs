@@ -1,4 +1,4 @@
-use super::{conversations::merge_conversation, EncryptedStore, StoreError};
+use super::{conversations::merge_conversation, EncryptedStore, IdentityConflictKind, StoreError};
 use bloom_domain::{
     Conversation, ConversationId, ConversationKind, Handle, HandleKind, Participant,
 };
@@ -50,25 +50,44 @@ fn reconcile_direct_conversation_with_records(
     incoming: &Conversation,
     records: &[Conversation],
 ) -> Result<(Conversation, usize), StoreError> {
+    let matching = || {
+        records
+            .iter()
+            .filter(|row| row.id == incoming.id || row.aliases.contains(&incoming.id))
+    };
     let Some(handle) = direct_handle(incoming) else {
         if incoming.kind == ConversationKind::Group
-            && records.iter().any(|row| {
-                (row.id == incoming.id || row.aliases.contains(&incoming.id))
-                    && row.kind == ConversationKind::Direct
+            && matching().any(|row| {
+                row.kind == ConversationKind::Direct
+                    && !is_legacy_count_misclassified_group(row, incoming)
             })
         {
-            return Err(StoreError::IdentityConflict);
+            return Err(StoreError::IdentityConflict(
+                IdentityConflictKind::IncomingGroup,
+            ));
         }
         merge_conversation(store, incoming)?;
         return Ok((incoming.clone(), 0));
     };
     let identity = handle_key(handle).ok_or(StoreError::Schema)?;
-    if records.iter().any(|row| {
-        (row.id == incoming.id || row.aliases.contains(&incoming.id))
-            && (row.kind != ConversationKind::Direct
-                || direct_handle(row).and_then(handle_key).as_deref() != Some(&identity))
-    }) {
-        return Err(StoreError::IdentityConflict);
+    for row in matching() {
+        let conflict = if row.kind == ConversationKind::Group {
+            if is_legacy_count_misclassified_direct(row, incoming, &identity) {
+                // The existing-row branch below relabels this same row Direct
+                // and retains its history; no other identity is merged.
+                continue;
+            }
+            IdentityConflictKind::StoredGroup
+        } else {
+            match direct_handle(row).and_then(handle_key) {
+                None => IdentityConflictKind::UnresolvedStoredRecipient,
+                Some(stored) if stored != identity => {
+                    IdentityConflictKind::DifferentDirectRecipient
+                }
+                Some(_) => continue,
+            }
+        };
+        return Err(StoreError::IdentityConflict(conflict));
     }
     let synthetic_id = synthetic_id(handle);
     let tx = store._connection.transaction()?;
@@ -104,9 +123,26 @@ fn reconcile_direct_conversation_with_records(
     }
     candidates.sort_by(|left, right| left.id.value().cmp(right.id.value()));
 
+    // Keep the canonical row stable across refreshes: the recipient-shaped row
+    // first, then the row that already carries the aliases from an earlier pass.
+    // Electing the incoming row each time made the canonical ID (and its
+    // routing GUID) rotate on every metadata replay.
     let canonical_index = candidates
         .iter()
         .position(|row| row.id.value() == synthetic_id)
+        .or_else(|| {
+            candidates
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| !row.aliases.is_empty())
+                .max_by(|(_, left), (_, right)| {
+                    left.aliases
+                        .len()
+                        .cmp(&right.aliases.len())
+                        .then_with(|| right.id.value().cmp(left.id.value()))
+                })
+                .map(|(index, _)| index)
+        })
         .or_else(|| candidates.iter().position(|row| row.id == incoming.id))
         .unwrap_or_else(|| {
             candidates
@@ -149,10 +185,28 @@ fn reconcile_direct_conversation_with_records(
 
     // Prefer the transport's real GUID for routing. The recipient-shaped ID is
     // only a provisional local identity created before the engine knows the chat.
-    if incoming.id.value() != synthetic_id {
-        canonical.remote_id = incoming.remote_id.clone();
-    } else if let Some(engine_row) = candidates.iter().find(|row| row.id.value() != synthetic_id) {
-        canonical.remote_id = engine_row.remote_id.clone();
+    // Among real chats, route to the most recently active one. A metadata-only
+    // replay carries no message time, so it cannot move the route; ties keep
+    // the route stored before this pass, then the incoming row, then ID order.
+    let previous_route = records
+        .iter()
+        .find(|row| row.id == canonical.id)
+        .map(|row| row.remote_id.as_str());
+    if let Some(route) = candidates
+        .iter()
+        .filter(|row| row.id.value() != synthetic_id)
+        .max_by(|left, right| {
+            left.last_message_at
+                .cmp(&right.last_message_at)
+                .then_with(|| {
+                    (Some(left.remote_id.as_str()) == previous_route)
+                        .cmp(&(Some(right.remote_id.as_str()) == previous_route))
+                })
+                .then_with(|| (left.id == incoming.id).cmp(&(right.id == incoming.id)))
+                .then_with(|| right.id.value().cmp(left.id.value()))
+        })
+    {
+        canonical.remote_id = route.remote_id.clone();
     }
 
     canonical.created_at = candidates
@@ -200,6 +254,239 @@ fn reconcile_direct_conversation_with_records(
     write_conversation(&tx, &canonical)?;
     tx.commit()?;
     Ok((canonical, added))
+}
+
+/// Every conversation ID a send could use to reach the chat whose identity
+/// the incoming row conflicted with: the rejected ID, the stored row it
+/// matched, that row's canonical row, and all their aliases. Sorted, unique.
+pub fn identity_conflict_block_ids(
+    store: &EncryptedStore,
+    incoming: &Conversation,
+) -> Result<Vec<ConversationId>, StoreError> {
+    let records = stored_conversations(&store._connection)?;
+    let mut ids = BTreeMap::<String, ConversationId>::new();
+    ids.insert(stable_id(&incoming.id)?, incoming.id.clone());
+    // Two passes: the matched rows, then any canonical row aliasing them.
+    for _ in 0..2 {
+        let current = ids.values().cloned().collect::<Vec<_>>();
+        for row in &records {
+            if current
+                .iter()
+                .any(|id| &row.id == id || row.aliases.contains(id))
+            {
+                ids.insert(stable_id(&row.id)?, row.id.clone());
+                for alias in &row.aliases {
+                    ids.insert(stable_id(alias)?, alias.clone());
+                }
+            }
+        }
+    }
+    Ok(ids.into_values().collect())
+}
+
+/// Bounded shape of a rejected identity, for the daemon log. Only kinds,
+/// counts and the match type: never IDs, handles, titles or content.
+pub fn identity_conflict_shape(
+    store: &EncryptedStore,
+    incoming: &Conversation,
+) -> Result<String, StoreError> {
+    fn kind(conversation: &Conversation) -> &'static str {
+        match conversation.kind {
+            ConversationKind::Direct => "direct",
+            ConversationKind::Group => "group",
+        }
+    }
+    fn remote_keys(conversation: &Conversation) -> Vec<String> {
+        let mut keys = conversation
+            .participants
+            .iter()
+            .filter(|participant| !participant.is_me)
+            .filter_map(|participant| handle_key(&participant.handle))
+            .collect::<Vec<_>>();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+    let records = stored_conversations(&store._connection)?;
+    let exact = records.iter().find(|row| row.id == incoming.id);
+    let via_alias = records
+        .iter()
+        .find(|row| row.id != incoming.id && row.aliases.contains(&incoming.id));
+    let (matched, stored) = match (exact, via_alias) {
+        (Some(row), _) => ("exact_id", Some(row)),
+        (None, Some(row)) => ("alias", Some(row)),
+        (None, None) => ("none", None),
+    };
+    let incoming_remote = remote_keys(incoming);
+    let mut shape = format!(
+        "kind={} listed={} remote={} match={matched}",
+        kind(incoming),
+        incoming.participants.len(),
+        incoming_remote.len(),
+    );
+    if let Some(stored) = stored {
+        let stored_remote = remote_keys(stored);
+        let shared = incoming_remote
+            .iter()
+            .filter(|key| stored_remote.contains(key))
+            .count();
+        shape.push_str(&format!(
+            " stored_kind={} stored_listed={} stored_remote={} stored_aliases={} shared_remote={shared}",
+            kind(stored),
+            stored.participants.len(),
+            stored_remote.len(),
+            stored.aliases.len(),
+        ));
+        // Which side's peer the direct chat ID itself names, and the handle
+        // kinds involved: evidence for a different-recipient conflict, still
+        // reported only as kinds and flags.
+        let named = |conversation: &Conversation| id_names(&incoming.id, conversation);
+        shape.push_str(&format!(
+            " handles={} stored_handles={} id_names_incoming={} id_names_stored={}",
+            handle_kinds(incoming),
+            handle_kinds(stored),
+            named(incoming),
+            named(stored),
+        ));
+        if let (Some(left), Some(right)) = (single_remote(incoming), single_remote(stored)) {
+            shape.push(' ');
+            shape.push_str(&pair_evidence(left.value(), right.value()));
+        }
+    }
+    Ok(shape)
+}
+
+/// The one participant not marked as ours, if there is exactly one.
+fn single_remote(conversation: &Conversation) -> Option<&Handle> {
+    let mut remote = conversation
+        .participants
+        .iter()
+        .filter(|participant| !participant.is_me);
+    let only = remote.next()?;
+    remote.next().is_none().then_some(&only.handle)
+}
+
+/// Whether the direct chat ID names one of this conversation's peers: `yes`,
+/// `no`, or `na` when the ID has no direct-chat peer part. Compares both the
+/// identity key and the raw value (case-insensitively), so an opaque handle
+/// that looks like a phone number is not misreported.
+fn id_names(id: &ConversationId, conversation: &Conversation) -> &'static str {
+    let Some((_, suffix)) = id.value().split_once(";-;") else {
+        return "na";
+    };
+    let key = id_named_peer(id);
+    let hit = conversation
+        .participants
+        .iter()
+        .filter(|participant| !participant.is_me)
+        .any(|participant| {
+            participant.handle.value().eq_ignore_ascii_case(suffix)
+                || (key.is_some() && handle_key(&participant.handle) == key)
+        });
+    if hit {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+/// Bounded comparison of two peer values, without the values themselves:
+/// scheme label, digit-only flags, and whether they match ignoring case, after
+/// stripping punctuation, or as a suffix of one another (at least 7 characters,
+/// e.g. a country code). Scheme labels are short alphabetic prefixes only.
+fn pair_evidence(left: &str, right: &str) -> String {
+    fn scheme(value: &str) -> &str {
+        match value.split_once(':') {
+            Some((label, _))
+                if !label.is_empty()
+                    && label.len() <= 8
+                    && label.chars().all(|c| c.is_ascii_alphabetic()) =>
+            {
+                label
+            }
+            Some(_) => "other",
+            None => "none",
+        }
+    }
+    fn body(value: &str) -> &str {
+        match value.split_once(':') {
+            Some((label, rest)) if scheme(value) == label => rest,
+            _ => value,
+        }
+    }
+    fn digits(value: &str) -> &'static str {
+        let body = body(value).strip_prefix('+').unwrap_or(body(value));
+        if !body.is_empty() && body.chars().all(|c| c.is_ascii_digit()) {
+            "digits"
+        } else {
+            "mixed"
+        }
+    }
+    fn normalized(value: &str) -> String {
+        body(value)
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    }
+    fn flag(value: bool) -> &'static str {
+        if value {
+            "yes"
+        } else {
+            "no"
+        }
+    }
+    let (left_norm, right_norm) = (normalized(left), normalized(right));
+    let (short, long) = if left_norm.len() <= right_norm.len() {
+        (&left_norm, &right_norm)
+    } else {
+        (&right_norm, &left_norm)
+    };
+    format!(
+        "scheme={}/{} digits={}/{} same_ci={} same_normalized={} suffix_match={}",
+        scheme(left),
+        scheme(right),
+        digits(left),
+        digits(right),
+        flag(left.eq_ignore_ascii_case(right)),
+        flag(!left_norm.is_empty() && left_norm == right_norm),
+        flag(short.len() >= 7 && long.ends_with(short.as_str())),
+    )
+}
+
+/// Kinds of the participants not marked as ours, e.g. `email+tel`; `-` if none.
+fn handle_kinds(conversation: &Conversation) -> String {
+    let mut kinds = conversation
+        .participants
+        .iter()
+        .filter(|participant| !participant.is_me)
+        .map(|participant| match participant.handle.kind() {
+            HandleKind::Email => "email",
+            HandleKind::Tel => "tel",
+            HandleKind::Opaque => "opaque",
+        })
+        .collect::<Vec<_>>();
+    kinds.sort_unstable();
+    kinds.dedup();
+    if kinds.is_empty() {
+        "-".to_owned()
+    } else {
+        kinds.join("+")
+    }
+}
+
+/// Identity key of the peer a direct chat ID names after its `;-;` separator.
+/// Diagnostic evidence only; routing never parses chat IDs.
+fn id_named_peer(id: &ConversationId) -> Option<String> {
+    let (_, peer) = id.value().split_once(";-;")?;
+    let kind = if peer.contains('@') {
+        HandleKind::Email
+    } else if peer.starts_with('+') || peer.chars().all(|c| c.is_ascii_digit()) {
+        HandleKind::Tel
+    } else {
+        HandleKind::Opaque
+    };
+    handle_key(&Handle::new(kind, peer).ok()?)
 }
 
 /// Consolidate already-stored duplicate direct identities at startup/list time.
@@ -257,6 +544,71 @@ fn direct_handle(conversation: &Conversation) -> Option<&Handle> {
         return None;
     }
     Some(handle)
+}
+
+/// Earlier sidecars classified a metadata row as a group when it listed more
+/// than two addresses, so a direct chat listing one peer plus several of our
+/// own addresses was stored as a group. Recognise only that exact shape: the
+/// same row ID (not an alias), more than two listed addresses, and every
+/// address not marked as ours resolving to the incoming direct recipient.
+/// Anything else, including a group with that peer alone, remains a conflict.
+fn is_legacy_count_misclassified_direct(
+    stored: &Conversation,
+    incoming: &Conversation,
+    incoming_identity: &str,
+) -> bool {
+    if stored.kind != ConversationKind::Group
+        || incoming.kind != ConversationKind::Direct
+        || stored.id != incoming.id
+        || stored.participants.len() <= 2
+    {
+        return false;
+    }
+    let mut remote = stored
+        .participants
+        .iter()
+        .filter(|participant| !participant.is_me)
+        .peekable();
+    remote.peek().is_some()
+        && remote.all(|participant| {
+            handle_key(&participant.handle).as_deref() == Some(incoming_identity)
+        })
+}
+
+/// The mirror of [`is_legacy_count_misclassified_direct`]. A group listing that
+/// omits our own addresses shows two peers, which the legacy count rule
+/// (`> 2` addresses means group) stored as a direct chat. Such a row can never
+/// have been a valid direct chat: it names two distinct peers, so it has no
+/// direct recipient and was never linked. Recognise only that exact shape: the
+/// same row ID, no aliases, at most two listed addresses, at least two distinct
+/// peers, and exactly the incoming group's peers. The existing row is then
+/// relabelled in place; anything else remains a conflict.
+fn is_legacy_count_misclassified_group(stored: &Conversation, incoming: &Conversation) -> bool {
+    if stored.kind != ConversationKind::Direct
+        || incoming.kind != ConversationKind::Group
+        || stored.id != incoming.id
+        || !stored.aliases.is_empty()
+        || stored.participants.len() > 2
+    {
+        return false;
+    }
+    let stored_peers = remote_identity_keys(stored);
+    stored_peers.len() >= 2 && stored_peers == remote_identity_keys(incoming)
+}
+
+/// Sorted, deduplicated identity keys of the participants not marked as ours.
+/// A participant whose handle cannot be keyed makes the set unusable.
+fn remote_identity_keys(conversation: &Conversation) -> Vec<String> {
+    let mut keys = Vec::new();
+    for participant in conversation.participants.iter().filter(|p| !p.is_me) {
+        match handle_key(&participant.handle) {
+            Some(key) => keys.push(key),
+            None => return Vec::new(),
+        }
+    }
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 fn same_direct_handle(left: &Handle, right: &Handle) -> bool {
@@ -385,6 +737,319 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    /// Two real chats for one peer and no recipient-shaped row, as the cloud
+    /// listing reports for `any;-;` plus `SMS;-;` GUIDs.
+    fn two_engine_rows() -> (Conversation, Conversation) {
+        let older = direct(
+            "any;-;+15550000001",
+            "any;-;+15550000001",
+            "+15550000001",
+            HandleKind::Tel,
+            Some(10),
+        );
+        let newer = direct(
+            "SMS;-;+15550000001",
+            "SMS;-;+15550000001",
+            "+15550000001",
+            HandleKind::Tel,
+            Some(20),
+        );
+        (older, newer)
+    }
+
+    /// A metadata-listing replay of a row: no message time, as sync emits it.
+    fn replay(row: &Conversation) -> Conversation {
+        let mut replay = row.clone();
+        replay.created_at = 0;
+        replay.last_message_at = None;
+        replay
+    }
+
+    #[test]
+    fn canonical_and_route_stay_stable_across_metadata_replays() {
+        let (_dir, mut store) = setup();
+        let (older, newer) = two_engine_rows();
+        super::super::conversations::upsert_conversation(&mut store, &older).unwrap();
+        super::super::conversations::upsert_conversation(&mut store, &newer).unwrap();
+
+        let (first, added) = reconcile_direct_conversation(&mut store, &replay(&older)).unwrap();
+        assert_eq!(added, 1, "the first pass links the sibling once");
+        for _ in 0..3 {
+            for incoming in [&older, &newer] {
+                let (canonical, added) =
+                    reconcile_direct_conversation(&mut store, &replay(incoming)).unwrap();
+                assert_eq!(canonical.id, first.id, "canonical must not rotate");
+                assert_eq!(added, 0, "an existing link is not reported again");
+                assert_eq!(
+                    canonical.remote_id, newer.remote_id,
+                    "a replay cannot move the route off the most recent chat"
+                );
+            }
+            assert_eq!(
+                reconcile_stored_direct_conversations(&mut store).unwrap(),
+                0
+            );
+        }
+        // Both rows stay stored; the listing shows the one canonical thread.
+        assert_eq!(stored_conversations(&store._connection).unwrap().len(), 2);
+        let rows = super::super::conversations::list_conversations(&store).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, first.id);
+        assert_eq!(rows[0].aliases.len(), 1);
+    }
+
+    #[test]
+    fn a_new_message_moves_the_route_to_its_chat_without_rotating_canonical() {
+        let (_dir, mut store) = setup();
+        let (older, newer) = two_engine_rows();
+        super::super::conversations::upsert_conversation(&mut store, &older).unwrap();
+        super::super::conversations::upsert_conversation(&mut store, &newer).unwrap();
+        let (first, _) = reconcile_direct_conversation(&mut store, &replay(&newer)).unwrap();
+        assert_eq!(first.remote_id, newer.remote_id);
+
+        let mut arrival = older.clone();
+        arrival.last_message_at = Some(30);
+        let (canonical, added) = reconcile_direct_conversation(&mut store, &arrival).unwrap();
+        assert_eq!(canonical.id, first.id);
+        assert_eq!(added, 0);
+        assert_eq!(
+            canonical.remote_id, older.remote_id,
+            "reply where it arrived"
+        );
+
+        let (again, _) = reconcile_direct_conversation(&mut store, &replay(&newer)).unwrap();
+        assert_eq!(again.remote_id, older.remote_id, "a later replay keeps it");
+    }
+
+    fn peer(value: &str) -> Participant {
+        Participant {
+            handle: Handle::new(HandleKind::Email, value).unwrap(),
+            display_name: None,
+            is_me: false,
+        }
+    }
+
+    /// A three-person group whose listing omits our own address, as the legacy
+    /// count rule stored it: two peers, labelled direct.
+    fn legacy_direct_group(id: &str, peers: &[&str]) -> Conversation {
+        let mut row = direct(id, id, peers[0], HandleKind::Email, Some(10));
+        row.participants = peers.iter().map(|value| peer(value)).collect();
+        row
+    }
+
+    fn as_group(row: &Conversation) -> Conversation {
+        let mut group = row.clone();
+        group.kind = ConversationKind::Group;
+        group.last_message_at = None;
+        group
+    }
+
+    #[test]
+    fn legacy_count_misclassified_group_is_relabelled_group_with_history() {
+        let (_dir, mut store) = setup();
+        let stored = legacy_direct_group(
+            "iMessage;+;chat-2",
+            &["one@example.test", "two@example.test"],
+        );
+        super::super::conversations::upsert_conversation(&mut store, &stored).unwrap();
+        super::super::messages::upsert_message(
+            &mut store,
+            &message(&stored, "kept-2", 20, "synthetic group history"),
+        )
+        .unwrap();
+
+        let (result, linked) =
+            reconcile_direct_conversation(&mut store, &as_group(&stored)).unwrap();
+        assert_eq!(linked, 0, "nothing is linked or merged");
+        assert_eq!(result.kind, ConversationKind::Group);
+        let rows = super::super::conversations::list_conversations(&store).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, stored.id);
+        assert_eq!(rows[0].kind, ConversationKind::Group);
+        assert_eq!(rows[0].participants, stored.participants);
+        let history = super::super::messages::history(&store, &rows[0].id, 50).unwrap();
+        assert_eq!(history.len(), 1, "history stays attached to the chat");
+    }
+
+    #[test]
+    fn legacy_group_relabel_refuses_any_other_direct_shape() {
+        let conflict = "conversation identity conflict: incoming group matches stored direct";
+        let cases: [(&str, Conversation, Conversation); 4] = [
+            {
+                // A different peer set in the listing.
+                let stored = legacy_direct_group("g-a", &["one@example.test", "two@example.test"]);
+                let mut incoming = as_group(&stored);
+                incoming.participants[1] = peer("three@example.test");
+                ("different peers", stored, incoming)
+            },
+            {
+                // The stored row was already linked into a thread.
+                let mut stored =
+                    legacy_direct_group("g-b", &["one@example.test", "two@example.test"]);
+                stored
+                    .aliases
+                    .push(ConversationId::new(stored.id.transport().clone(), "g-b-old").unwrap());
+                let incoming = as_group(&stored);
+                ("has aliases", stored, incoming)
+            },
+            {
+                // A valid one-peer direct chat: never relabelled.
+                let stored = legacy_direct_group("g-c", &["one@example.test"]);
+                let incoming = as_group(&stored);
+                ("valid direct", stored, incoming)
+            },
+            {
+                // More than two listed addresses was never a count-rule direct.
+                let stored = legacy_direct_group(
+                    "g-d",
+                    &["one@example.test", "two@example.test", "three@example.test"],
+                );
+                let incoming = as_group(&stored);
+                ("three listed", stored, incoming)
+            },
+        ];
+        for (label, stored, incoming) in cases {
+            let (_dir, mut store) = setup();
+            super::super::conversations::upsert_conversation(&mut store, &stored).unwrap();
+            let error = reconcile_direct_conversation(&mut store, &incoming).unwrap_err();
+            assert_eq!(error.to_string(), conflict, "{label}");
+            let rows = stored_conversations(&store._connection).unwrap();
+            assert_eq!(rows, vec![stored], "{label}: stored row unchanged");
+        }
+    }
+
+    #[test]
+    fn different_recipient_shape_reports_which_peer_the_chat_id_names() {
+        let (_dir, mut store) = setup();
+        let stored = direct(
+            "iMessage;-;new@example.test",
+            "iMessage;-;new@example.test",
+            "old@example.test",
+            HandleKind::Email,
+            Some(10),
+        );
+        super::super::conversations::upsert_conversation(&mut store, &stored).unwrap();
+        let mut incoming = stored.clone();
+        incoming.participants = vec![peer("new@example.test")];
+        let error = reconcile_direct_conversation(&mut store, &incoming).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "conversation identity conflict: different direct recipient"
+        );
+        let shape = identity_conflict_shape(&store, &incoming).unwrap();
+        assert!(
+            shape.ends_with(
+                "shared_remote=0 handles=email stored_handles=email \
+                 id_names_incoming=yes id_names_stored=no scheme=none/none \
+                 digits=mixed/mixed same_ci=no same_normalized=no suffix_match=no"
+            ),
+            "{shape}"
+        );
+        assert!(!shape.contains("example") && !shape.contains('@'));
+    }
+
+    fn opaque_direct(id: &str, value: &str) -> Conversation {
+        let mut row = direct(
+            id,
+            id,
+            "placeholder@example.test",
+            HandleKind::Email,
+            Some(10),
+        );
+        row.participants = vec![Participant {
+            handle: Handle::new(HandleKind::Opaque, value).unwrap(),
+            display_name: None,
+            is_me: false,
+        }];
+        row
+    }
+
+    #[test]
+    fn opaque_pair_evidence_without_values() {
+        let cases = [
+            // A raw number with and without a country code, stored as opaque.
+            (
+                "iMessage;-;+15550001234",
+                "5550001234",
+                "+15550001234",
+                "handles=opaque stored_handles=opaque id_names_incoming=yes \
+                 id_names_stored=no scheme=none/none digits=digits/digits same_ci=no \
+                 same_normalized=no suffix_match=yes",
+            ),
+            // The same business identifier with different case and punctuation.
+            (
+                "iMessage;-;urn:biz:abc-123-def",
+                "urn:biz:ABC123DEF",
+                "urn:biz:abc-123-def",
+                "handles=opaque stored_handles=opaque id_names_incoming=yes \
+                 id_names_stored=no scheme=urn/urn digits=mixed/mixed same_ci=no \
+                 same_normalized=yes suffix_match=yes",
+            ),
+        ];
+        for (id, stored_value, incoming_value, expected) in cases {
+            let (_dir, mut store) = setup();
+            let stored = opaque_direct(id, stored_value);
+            super::super::conversations::upsert_conversation(&mut store, &stored).unwrap();
+            let incoming = opaque_direct(id, incoming_value);
+            let error = reconcile_direct_conversation(&mut store, &incoming).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "conversation identity conflict: different direct recipient"
+            );
+            let shape = identity_conflict_shape(&store, &incoming).unwrap();
+            assert!(shape.ends_with(expected), "{shape}");
+            for secret in ["555", "abc", "ABC", "biz:", "def"] {
+                assert!(!shape.contains(secret), "shape leaked {secret:?}: {shape}");
+            }
+        }
+    }
+
+    #[test]
+    fn conflict_shape_reports_counts_and_match_without_identifiers() {
+        let (_dir, mut store) = setup();
+        // A group GUID that an earlier listing stored as a direct chat and that
+        // was then linked as an alias of the peer's direct thread.
+        let mut thread = direct(
+            "iMessage;-;person@example.test",
+            "iMessage;-;person@example.test",
+            "person@example.test",
+            HandleKind::Email,
+            Some(10),
+        );
+        let group_id =
+            ConversationId::new(thread.id.transport().clone(), "iMessage;+;chat-1").unwrap();
+        thread.aliases.push(group_id.clone());
+        super::super::conversations::upsert_conversation(&mut store, &thread).unwrap();
+        let mut incoming = thread.clone();
+        incoming.id = group_id;
+        incoming.remote_id = "iMessage;+;chat-1".to_owned();
+        incoming.kind = ConversationKind::Group;
+        incoming.aliases.clear();
+        incoming.participants.push(Participant {
+            handle: Handle::new(HandleKind::Email, "me@example.test").unwrap(),
+            display_name: None,
+            is_me: true,
+        });
+
+        let error = reconcile_direct_conversation(&mut store, &incoming).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "conversation identity conflict: incoming group matches stored direct"
+        );
+        let shape = identity_conflict_shape(&store, &incoming).unwrap();
+        assert_eq!(
+            shape,
+            "kind=group listed=2 remote=1 match=alias stored_kind=direct stored_listed=1 \
+             stored_remote=1 stored_aliases=1 shared_remote=1 handles=email \
+             stored_handles=email id_names_incoming=na id_names_stored=na \
+             scheme=none/none digits=mixed/mixed same_ci=yes same_normalized=yes \
+             suffix_match=yes"
+        );
+        for secret in ["example", "@", "chat-1", "iMessage", "person"] {
+            assert!(!shape.contains(secret), "shape leaked {secret:?}");
+        }
     }
 
     #[test]
@@ -527,6 +1192,143 @@ mod tests {
     }
 
     #[test]
+    fn direct_refresh_distinguishes_stored_group_and_unresolved_recipient() {
+        let (_dir, mut store) = setup();
+        let incoming = direct(
+            "engine-guid",
+            "engine-guid",
+            "person@example.test",
+            HandleKind::Email,
+            Some(10),
+        );
+        let mut existing = incoming.clone();
+        existing.kind = ConversationKind::Group;
+        super::super::conversations::upsert_conversation(&mut store, &existing).unwrap();
+        let error = reconcile_direct_conversation(&mut store, &incoming).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "conversation identity conflict: incoming direct matches stored group"
+        );
+
+        existing.kind = ConversationKind::Direct;
+        existing.participants.clear();
+        super::super::conversations::upsert_conversation(&mut store, &existing).unwrap();
+        let error = reconcile_direct_conversation(&mut store, &incoming).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "conversation identity conflict: stored direct recipient is unresolved"
+        );
+        assert_eq!(
+            super::super::conversations::list_conversations(&store).unwrap(),
+            vec![existing]
+        );
+    }
+
+    /// A metadata row as the legacy count rule stored it: one peer plus two of
+    /// our own addresses, labelled a group.
+    fn legacy_group(id: &str, remote: &[&str]) -> Conversation {
+        let mut row = direct(id, id, remote[0], HandleKind::Email, Some(10));
+        row.kind = ConversationKind::Group;
+        row.participants = remote
+            .iter()
+            .map(|value| Participant {
+                handle: Handle::new(HandleKind::Email, *value).unwrap(),
+                display_name: None,
+                is_me: false,
+            })
+            .chain([
+                Participant {
+                    handle: Handle::new(HandleKind::Email, "me@example.test").unwrap(),
+                    display_name: None,
+                    is_me: true,
+                },
+                Participant {
+                    handle: Handle::new(HandleKind::Tel, "+15550000000").unwrap(),
+                    display_name: None,
+                    is_me: true,
+                },
+            ])
+            .collect();
+        row
+    }
+
+    #[test]
+    fn legacy_count_misclassified_group_is_relabelled_direct_with_history() {
+        let (_dir, mut store) = setup();
+        let stored = legacy_group("iMessage;-;person@example.test", &["person@example.test"]);
+        super::super::conversations::upsert_conversation(&mut store, &stored).unwrap();
+        super::super::messages::upsert_message(
+            &mut store,
+            &message(&stored, "kept-1", 20, "synthetic history"),
+        )
+        .unwrap();
+        let mut incoming = stored.clone();
+        incoming.kind = ConversationKind::Direct;
+
+        let (canonical, _) = reconcile_direct_conversation(&mut store, &incoming).unwrap();
+        assert_eq!(canonical.kind, ConversationKind::Direct);
+        let rows = super::super::conversations::list_conversations(&store).unwrap();
+        assert_eq!(rows.len(), 1, "no second row is created");
+        assert_eq!(rows[0].kind, ConversationKind::Direct);
+        assert_eq!(rows[0].participants, stored.participants);
+        let history = super::super::messages::history(&store, &rows[0].id, 50).unwrap();
+        assert_eq!(history.len(), 1, "history stays attached to the chat");
+    }
+
+    #[test]
+    fn legacy_relabel_refuses_any_other_group_shape() {
+        let incoming_for = |row: &Conversation, peer: &str| {
+            let mut incoming = direct(
+                row.id.value(),
+                row.id.value(),
+                peer,
+                HandleKind::Email,
+                Some(10),
+            );
+            incoming.participants = row.participants.clone();
+            incoming.participants[0] = Participant {
+                handle: Handle::new(HandleKind::Email, peer).unwrap(),
+                display_name: None,
+                is_me: false,
+            };
+            incoming
+        };
+        // Two distinct remote members: a real group.
+        let (_dir, mut store) = setup();
+        let two = legacy_group("chat-two", &["person@example.test", "other@example.test"]);
+        super::super::conversations::upsert_conversation(&mut store, &two).unwrap();
+        let mut incoming = incoming_for(&two, "person@example.test");
+        incoming.participants.remove(1);
+        let error = reconcile_direct_conversation(&mut store, &incoming).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "conversation identity conflict: incoming direct matches stored group"
+        );
+
+        // Same shape, but the stored peer differs from the incoming recipient.
+        let (_dir, mut store) = setup();
+        let other = legacy_group("chat-other", &["other@example.test"]);
+        super::super::conversations::upsert_conversation(&mut store, &other).unwrap();
+        let incoming = incoming_for(&other, "person@example.test");
+        assert!(reconcile_direct_conversation(&mut store, &incoming).is_err());
+
+        // Matched only through an alias, not the exact row ID.
+        let (_dir, mut store) = setup();
+        let mut aliased = legacy_group("chat-canonical", &["person@example.test"]);
+        let alias = ConversationId::new(aliased.id.transport().clone(), "chat-alias").unwrap();
+        aliased.aliases.push(alias.clone());
+        super::super::conversations::upsert_conversation(&mut store, &aliased).unwrap();
+        let mut incoming = incoming_for(&aliased, "person@example.test");
+        incoming.id = alias;
+        assert!(reconcile_direct_conversation(&mut store, &incoming).is_err());
+        assert_eq!(
+            super::super::conversations::list_conversations(&store).unwrap(),
+            vec![aliased],
+            "a refused relabel leaves the stored row untouched"
+        );
+    }
+
+    #[test]
     fn mismatched_recipient_or_group_reuse_of_an_identity_fails_safely() {
         let (_dir, mut store) = setup();
         let existing = direct(
@@ -545,16 +1347,18 @@ mod tests {
             HandleKind::Email,
             Some(20),
         );
-        assert!(matches!(
-            reconcile_direct_conversation(&mut store, &different),
-            Err(StoreError::IdentityConflict)
-        ));
+        let error = reconcile_direct_conversation(&mut store, &different).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "conversation identity conflict: different direct recipient"
+        );
         let mut group = existing.clone();
         group.kind = ConversationKind::Group;
-        assert!(matches!(
-            reconcile_direct_conversation(&mut store, &group),
-            Err(StoreError::IdentityConflict)
-        ));
+        let error = reconcile_direct_conversation(&mut store, &group).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "conversation identity conflict: incoming group matches stored direct"
+        );
         let rows = super::super::conversations::list_conversations(&store).unwrap();
         assert_eq!(rows, vec![existing]);
     }

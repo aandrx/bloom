@@ -1,16 +1,15 @@
 pub mod app;
 pub(crate) mod composer;
-pub mod config;
-pub mod daemon;
-pub mod diagnostics;
-pub mod drafts;
+pub mod input;
 #[cfg(unix)]
 pub mod launcher;
 #[cfg(unix)]
 pub mod open;
-pub mod startup;
-pub mod transcript;
 pub mod ui;
+
+/// Renderer-neutral client core, re-exported under the paths the terminal
+/// client has always used. See `docs/client-core-plan.md`.
+pub use bloom_client::{config, daemon, diagnostics, drafts, startup, transcript};
 
 /// Re-exported so callers and integration tests can build key events without
 /// depending on the terminal backend directly.

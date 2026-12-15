@@ -74,6 +74,53 @@ void main() {
       expect((mapped['participants']! as List).length, 3);
     });
 
+    test('cloud direct style does not count two own handles as peers', () {
+      final mapped = sidecar.conversationFromChat(
+        guid: 'iMessage;-;peer@example.invalid',
+        chatIdentifier: 'peer@example.invalid',
+        displayName: null,
+        participants: [
+          'mailto:peer@example.invalid',
+          'mailto:me@example.invalid',
+          'tel:+15550000000',
+        ],
+        style: 45,
+        ownHandles: {'mailto:me@example.invalid', 'tel:+15550000000'},
+      );
+
+      expect(mapped!['is_group'], isFalse);
+      expect((mapped['participants']! as List).length, 3);
+    });
+
+    test('cloud group style stays group even with only one listed peer', () {
+      final mapped = sidecar.conversationFromChat(
+        guid: 'iMessage;+;synthetic-group',
+        chatIdentifier: 'synthetic-group',
+        displayName: null,
+        participants: ['mailto:peer@example.invalid'],
+        style: 43,
+      );
+
+      expect(mapped!['is_group'], isTrue);
+    });
+
+    test('cloud direct style does not collapse two distinct peers', () {
+      final mapped = sidecar.conversationFromChat(
+        guid: 'iMessage;-;synthetic-ambiguous',
+        chatIdentifier: 'synthetic-ambiguous',
+        displayName: null,
+        participants: [
+          'mailto:first@example.invalid',
+          'mailto:second@example.invalid',
+          'mailto:me@example.invalid',
+        ],
+        style: 45,
+        ownHandles: {'mailto:me@example.invalid'},
+      );
+
+      expect(mapped!['is_group'], isTrue);
+    });
+
     test('nulls an empty title instead of inventing one', () {
       final mapped = sidecar.conversationFromChat(
         guid: 'g',

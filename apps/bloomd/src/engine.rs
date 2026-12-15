@@ -14,7 +14,9 @@ use bloom_domain::{
     Handle, HandleKind, Message, MessageId, MessagePart, OutgoingBody, Participant, SessionState,
     TransportId,
 };
-use bloom_transport::{SyncCompletion, Transport, TransportError, TransportEvent, TransportResult};
+use bloom_transport::{
+    SyncCompletion, SyncOutcome, Transport, TransportError, TransportEvent, TransportResult,
+};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -131,7 +133,7 @@ struct Pending {
     waiters: Mutex<HashMap<u64, oneshot::Sender<TransportResult<MessageId>>>>,
 }
 
-type SyncResult = TransportResult<(bool, u32)>;
+type SyncResult = TransportResult<SyncOutcome>;
 type SyncWaiters = Arc<Mutex<HashMap<u64, oneshot::Sender<SyncResult>>>>;
 type AttachmentWaiters = Arc<Mutex<HashMap<u64, oneshot::Sender<TransportResult<AttachmentFile>>>>>;
 
@@ -360,7 +362,22 @@ impl Engine {
     }
 
     /// Request bounded remote conversation-list metadata sync. Does not fetch messages.
+    ///
+    /// The tuple form is retained for existing callers. It cannot distinguish an
+    /// identity-conflict result from a remotely limited listing, so readiness and
+    /// manual sync use [`Engine::sync_conversations_outcome`].
     pub async fn sync_conversations(&self) -> TransportResult<(bool, u32)> {
+        let outcome = self.sync_conversations_outcome().await?;
+        Ok(match outcome {
+            SyncOutcome::Complete { observed } => (false, observed),
+            SyncOutcome::Limited { observed } => (true, observed),
+            // A conflicted listing claims no rows here; readiness reports what persisted.
+            SyncOutcome::IdentityConflict { .. } => (true, 0),
+        })
+    }
+
+    /// Typed variant of [`Engine::sync_conversations`].
+    pub async fn sync_conversations_outcome(&self) -> TransportResult<SyncOutcome> {
         let _serial = self.sync_lock.lock().await;
         if !self.started.load(Ordering::SeqCst) {
             return Err(TransportError::TransportUnavailable);
@@ -994,8 +1011,12 @@ async fn process_frames(stdout: tokio::process::ChildStdout, context: ReadFrameC
                     .and_then(Value::as_u64)
                     .filter(|count| *count <= 20_000);
                 let result = match (status, count) {
-                    (Some("complete"), Some(count)) => Ok((false, count as u32)),
-                    (Some("limited"), Some(count)) => Ok((true, count as u32)),
+                    (Some("complete"), Some(count)) => Ok(SyncOutcome::Complete {
+                        observed: count as u32,
+                    }),
+                    (Some("limited"), Some(count)) => Ok(SyncOutcome::Limited {
+                        observed: count as u32,
+                    }),
                     (Some("failed"), _) => Err(TransportError::TransportUnavailable),
                     _ => Err(TransportError::Protocol),
                 };
@@ -1016,7 +1037,18 @@ async fn process_frames(stdout: tokio::process::ChildStdout, context: ReadFrameC
                 let result = if wait_for_completion.persistence_failed() {
                     Err(TransportError::Internal)
                 } else {
-                    result
+                    match result {
+                        // Only a complete remote listing can become an identity-conflict
+                        // result. A remote limited/failed outcome stays unchanged.
+                        Ok(SyncOutcome::Complete { observed })
+                            if wait_for_completion.identity_conflicts() > 0 =>
+                        {
+                            // The listing count, including rejected rows; consumers that
+                            // claim persisted rows subtract the rejected ones.
+                            Ok(SyncOutcome::IdentityConflict { observed })
+                        }
+                        other => other,
+                    }
                 };
                 if let Some(waiter) = waiter {
                     let _ = waiter.send(result);

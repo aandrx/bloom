@@ -6,10 +6,21 @@
 //! only state and publication; it never starts, retries, or cancels a refresh.
 
 use crate::ipc::SubscriptionHub;
+use bloom_domain::ConversationId;
 use bloom_ipc::{
     Event, EventKind, ReadinessError, ReadinessOutcome, ReadinessPhase, ReadinessSnapshot,
 };
 use std::sync::{Arc, Mutex};
+
+/// Complete-listing state. Engine readiness is reported independently by the
+/// session event, so metadata completion alone cannot open the gate.
+fn apply_complete(state: &mut ReadinessSnapshot, count: u32) {
+    state.phase = ReadinessPhase::Ready;
+    state.outcome = Some(ReadinessOutcome::Complete);
+    state.observed_records = count;
+    state.can_send = state.engine_ready;
+    state.bounded_error = None;
+}
 
 /// Identifies one accepted readiness operation. A result carrying any other
 /// generation or operation is ignored.
@@ -24,6 +35,7 @@ pub struct ReadinessToken {
 pub enum Finish {
     Complete(u32),
     Limited(u32),
+    IdentityConflict(u32),
     Failed,
     Unavailable,
     Timeout,
@@ -56,6 +68,7 @@ impl Readiness {
                 can_send: false,
                 engine_ready: false,
                 bounded_error: None,
+                blocked_conversations: Vec::new(),
             },
             hub,
         )
@@ -75,6 +88,7 @@ impl Readiness {
                 can_send: true,
                 engine_ready: true,
                 bounded_error: None,
+                blocked_conversations: Vec::new(),
             },
             hub,
         )
@@ -111,6 +125,7 @@ impl Readiness {
             state.observed_records = 0;
             state.can_send = false;
             state.bounded_error = None;
+            state.blocked_conversations.clear();
             token = Some(ReadinessToken {
                 generation: state.generation,
                 operation: state.operation,
@@ -131,6 +146,7 @@ impl Readiness {
             state.can_send = false;
             state.engine_ready = false;
             state.bounded_error = None;
+            state.blocked_conversations.clear();
             true
         });
     }
@@ -177,22 +193,23 @@ impl Readiness {
             if state.generation != token.generation || state.operation != token.operation {
                 return false;
             }
+            // A blocked list belongs only to the scoped result that set it.
+            state.blocked_conversations.clear();
             match finish {
-                Finish::Complete(count) => {
-                    state.phase = ReadinessPhase::Ready;
-                    state.outcome = Some(ReadinessOutcome::Complete);
-                    state.observed_records = count;
-                    // Engine readiness is reported independently by the session
-                    // event. Metadata completion alone cannot open the gate.
-                    state.can_send = state.engine_ready;
-                    state.bounded_error = None;
-                }
+                Finish::Complete(count) => apply_complete(state, count),
                 Finish::Limited(count) => {
                     state.phase = ReadinessPhase::Limited;
                     state.outcome = Some(ReadinessOutcome::Limited);
                     state.observed_records = count;
                     state.can_send = false;
                     state.bounded_error = Some(ReadinessError::Limited);
+                }
+                Finish::IdentityConflict(count) => {
+                    state.phase = ReadinessPhase::Limited;
+                    state.outcome = Some(ReadinessOutcome::Limited);
+                    state.observed_records = count;
+                    state.can_send = false;
+                    state.bounded_error = Some(ReadinessError::IdentityConflict);
                 }
                 Finish::Failed => {
                     state.phase = ReadinessPhase::Failed;
@@ -221,6 +238,34 @@ impl Readiness {
         .is_some()
     }
 
+    /// Apply a complete listing whose only rejected rows are a small set of
+    /// identity conflicts. The gate opens as for [`Finish::Complete`], and the
+    /// listed chats stay blocked until the next refresh or terminal result.
+    /// Returns whether the token was current.
+    pub fn finish_scoped(
+        &self,
+        token: ReadinessToken,
+        count: u32,
+        blocked: Vec<ConversationId>,
+    ) -> bool {
+        self.mutate(|state| {
+            if state.generation != token.generation || state.operation != token.operation {
+                return false;
+            }
+            apply_complete(state, count);
+            state.blocked_conversations = blocked;
+            true
+        })
+        .is_some()
+    }
+
+    /// Whether any of `ids` names a chat blocked by the latest scoped conflict.
+    pub fn is_blocked(&self, ids: &[&ConversationId]) -> bool {
+        let state = self.state.lock().unwrap();
+        ids.iter()
+            .any(|id| state.blocked_conversations.contains(id))
+    }
+
     /// A lost session or channel closes the gate immediately and invalidates any
     /// in-flight result. It never queues or retries a send.
     pub fn session_lost(&self) {
@@ -237,6 +282,7 @@ impl Readiness {
             state.can_send = false;
             state.engine_ready = false;
             state.bounded_error = Some(ReadinessError::Disconnected);
+            state.blocked_conversations.clear();
             true
         });
     }
@@ -390,6 +436,12 @@ mod tests {
                 ReadinessPhase::Limited,
                 ReadinessOutcome::Limited,
                 ReadinessError::Limited,
+            ),
+            (
+                Finish::IdentityConflict(0),
+                ReadinessPhase::Limited,
+                ReadinessOutcome::Limited,
+                ReadinessError::IdentityConflict,
             ),
             (
                 Finish::Failed,

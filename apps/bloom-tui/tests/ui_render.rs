@@ -5546,6 +5546,7 @@ fn startup_checklist_is_the_only_surface_until_all_five_checks_pass() {
         can_send: true,
         engine_ready: true,
         bounded_error: None,
+        blocked_conversations: Vec::new(),
     });
     app.observe_startup_snapshot();
     app.observe_startup_draft_ready();
@@ -5566,12 +5567,112 @@ fn startup_checklist_is_the_only_surface_until_all_five_checks_pass() {
         can_send: false,
         engine_ready: true,
         bounded_error: Some(ReadinessError::Timeout),
+        blocked_conversations: Vec::new(),
     });
     let failed = rendered(&app);
     assert!(failed.contains("timed out"), "{failed}");
     assert!(failed.contains("Retry (r)"));
     assert!(failed.contains("Quit (q)"));
     assert!(!failed.contains("Open Bloom"));
+}
+
+#[test]
+fn identity_conflict_offers_read_only_and_keeps_its_status_visible() {
+    let chat = conversation("read-only chat", 2, 10);
+    let mut app = App {
+        startup: StartupState::loading(),
+        selected: Some(chat.id.clone()),
+        ..Default::default()
+    };
+    app.set_conversations(vec![chat]);
+    app.observe_startup_connection(ConnectionState::Connected);
+    app.observe_startup_readiness(ReadinessSnapshot {
+        generation: 1,
+        operation: 1,
+        revision: 1,
+        phase: ReadinessPhase::Limited,
+        outcome: Some(ReadinessOutcome::Limited),
+        observed_records: 12,
+        can_send: false,
+        engine_ready: true,
+        bounded_error: Some(ReadinessError::IdentityConflict),
+        blocked_conversations: Vec::new(),
+    });
+    app.observe_startup_snapshot();
+    app.observe_startup_draft_ready();
+
+    let overlay = rendered(&app);
+    assert!(overlay.contains("metadata conflicts"), "{overlay}");
+    assert!(
+        overlay.to_lowercase().contains("messaging is disabled"),
+        "{overlay}"
+    );
+    assert!(overlay.contains("Open read-only (Enter)"), "{overlay}");
+    assert!(!overlay.contains("Open Bloom"), "{overlay}");
+
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let mut hits = ui::HitMap::default();
+    terminal
+        .draw(|frame| hits = ui::render(frame, &app))
+        .unwrap();
+    assert!(hits.startup_read_only.is_some());
+
+    assert!(app.open_bloom_read_only());
+    let normal = rendered(&app);
+    assert!(normal.contains("Read-only"), "{normal}");
+
+    app.connection_state = ConnectionState::Disconnected;
+    app.connection = "Disconnected".into();
+    let offline = rendered(&app);
+    assert!(offline.contains("Read-only · Offline"), "{offline}");
+    app.connection_state = ConnectionState::Connecting;
+    let connecting = rendered(&app);
+    assert!(
+        connecting.contains("Read-only · Connecting"),
+        "{connecting}"
+    );
+    app.connection_state = ConnectionState::Connected;
+    app.connection = "Connected".into();
+
+    app.open_chat_drawer();
+    let drawer = rendered(&app);
+    assert!(drawer.contains("Read-only · Chats"), "{drawer}");
+    app.chat_drawer = None;
+
+    let narrow = buffer(&app, 18, 4);
+    let mut narrow_text = String::new();
+    for y in 0..narrow.area.height {
+        narrow_text.push_str(&row_text(&narrow, y));
+        narrow_text.push('\n');
+    }
+    assert!(narrow_text.contains("Read-only"), "{narrow_text}");
+
+    app.observe_startup_readiness(ReadinessSnapshot {
+        generation: 1,
+        operation: 2,
+        revision: 2,
+        phase: ReadinessPhase::Ready,
+        outcome: Some(ReadinessOutcome::Complete),
+        observed_records: 12,
+        can_send: true,
+        engine_ready: true,
+        bounded_error: None,
+        blocked_conversations: Vec::new(),
+    });
+    assert!(app.startup.read_only());
+    assert!(!app.startup.can_send());
+    let sticky = rendered(&app);
+    assert!(sticky.contains("Read-only"), "{sticky}");
+
+    app.observe_startup_connection(ConnectionState::Disconnected);
+    assert!(app.startup.read_only());
+    let reconnect_overlay = rendered(&app);
+    assert!(
+        reconnect_overlay.contains("Read-only"),
+        "{reconnect_overlay}"
+    );
+    assert!(reconnect_overlay.contains("Retry (r)"));
 }
 
 #[test]
@@ -6165,4 +6266,232 @@ fn passive_rail_uses_theme_colors_and_stays_distinct() {
         colors[0], colors[1],
         "dark and light themes must paint different rail colors"
     );
+}
+
+/// WCAG relative-luminance contrast between two RGB cells. Non-RGB colours
+/// (terminal defaults) are outside what the fixed palette can promise.
+fn contrast(fg: ratatui::style::Color, bg: ratatui::style::Color) -> Option<f64> {
+    use ratatui::style::Color;
+    let channel = |value: u8| {
+        let value = f64::from(value) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = |color: Color| match color {
+        Color::Rgb(r, g, b) => {
+            Some(0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b))
+        }
+        _ => None,
+    };
+    let (a, b) = (luminance(fg)?, luminance(bg)?);
+    let (high, low) = if a > b { (a, b) } else { (b, a) };
+    Some((high + 0.05) / (low + 0.05))
+}
+
+fn delivery_fixture() -> App {
+    let chat = conversation("Weekend crew", 3, 40);
+    let mut app = App {
+        selected: Some(chat.id.clone()),
+        ..Default::default()
+    };
+    app.set_conversations(vec![chat.clone()]);
+    let base = 1_700_000_000_000;
+    for (index, (state, body)) in [
+        (DeliveryState::Queued, "waiting to go"),
+        (DeliveryState::Sent, "handed to the engine"),
+        (DeliveryState::Delivered, "arrived fine"),
+        (DeliveryState::Failed, "did not go out"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut item = message(&chat, &format!("d{index}"), base + index as i64, body, true);
+        item.delivery = state;
+        app.upsert(chat.id.clone(), item);
+    }
+    app.connection = "Connected".into();
+    app.connection_state = ConnectionState::Connected;
+    app
+}
+
+/// Every cell of `needle` on the row where it is painted.
+fn cells_of(buffer: &ratatui::buffer::Buffer, needle: &str) -> Vec<ratatui::buffer::Cell> {
+    for y in 0..buffer.area.height {
+        if let Some(x) = column_of(buffer, y, needle) {
+            return (x..x + needle.chars().count() as u16)
+                .map(|x| buffer[(x, y)].clone())
+                .collect();
+        }
+    }
+    panic!("{needle:?} is not painted");
+}
+
+#[test]
+fn multiline_bodies_keep_their_line_breaks() {
+    let chat = conversation("Weekend crew", 3, 40);
+    let mut app = App {
+        selected: Some(chat.id.clone()),
+        ..Default::default()
+    };
+    app.set_conversations(vec![chat.clone()]);
+    app.upsert(
+        chat.id.clone(),
+        message(
+            &chat,
+            "in",
+            1_700_000_000_000,
+            "Leaving at 8:40\n\nbring the thermos",
+            false,
+        ),
+    );
+    app.upsert(
+        chat.id.clone(),
+        message(
+            &chat,
+            "out",
+            1_700_000_060_000,
+            "On my way\nsave a seat",
+            true,
+        ),
+    );
+    let buffer = buffer(&app, 100, 30);
+    let row_of = |needle: &str| {
+        (0..buffer.area.height)
+            .find(|y| row_text(&buffer, *y).contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} missing:\n{}", rendered(&app)))
+    };
+    let text = rendered(&app);
+    assert!(!text.contains("8:40bring"), "lines were glued:\n{text}");
+    assert!(!text.contains("waysave"), "lines were glued:\n{text}");
+    let first = row_of("Leaving at 8:40");
+    let body_x = column_of(&buffer, first, "Leaving").expect("body column");
+    assert!(
+        (body_x..buffer.area.width).all(|x| buffer[(x, first + 1)].symbol().trim().is_empty()),
+        "the blank line inside the body is kept"
+    );
+    assert_eq!(row_of("bring the thermos"), first + 2);
+    let mine = row_of("On my way");
+    let last = row_of("save a seat");
+    assert_eq!(last, mine + 1);
+    assert!(
+        row_text(&buffer, last).contains("delivered"),
+        "the status follows the last body line"
+    );
+    // Every outgoing body row keeps the message band to the transcript edge.
+    let right = (0..buffer.area.width)
+        .rev()
+        .find(|x| buffer[(*x, last)].bg != buffer[(*x, last + 3)].bg)
+        .expect("outgoing band");
+    assert_eq!(buffer[(right, mine)].bg, buffer[(right, last)].bg);
+}
+
+#[test]
+fn delivery_labels_stay_legible_and_failure_stands_out() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let mut app = delivery_fixture();
+        app.theme = theme;
+        let buffer = buffer(&app, 100, 30);
+        let mut colors = Vec::new();
+        for label in ["queued", "sent", "delivered", "failed"] {
+            let cells = cells_of(&buffer, label);
+            for cell in &cells {
+                assert!(
+                    !cell.modifier.contains(ratatui::style::Modifier::DIM),
+                    "{theme:?} {label:?} must not rely on terminal dimming"
+                );
+                let ratio = contrast(cell.fg, cell.bg).expect("palette colours");
+                assert!(ratio >= 4.5, "{theme:?} {label:?} contrast {ratio:.2}");
+            }
+            colors.push(cells[0].fg);
+        }
+        let failed = colors[3];
+        assert!(
+            colors[..3].iter().all(|other| *other != failed),
+            "{theme:?} failure must not share a colour with healthy states"
+        );
+        let failed_cells = cells_of(&buffer, "failed");
+        assert!(failed_cells[0]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD));
+    }
+}
+
+#[test]
+fn notes_under_an_outgoing_message_keep_its_band() {
+    let chat = conversation("Weekend crew", 3, 40);
+    let mut app = App {
+        selected: Some(chat.id.clone()),
+        ..Default::default()
+    };
+    app.set_conversations(vec![chat.clone()]);
+    let mut item = message(&chat, "out", 1_700_000_000_000, "Booked it", true);
+    item.edited_at = Some(1_700_000_001_000);
+    item.reactions = vec![Reaction {
+        sender: Handle::new(HandleKind::Opaque, "Maya").unwrap(),
+        kind: "love".into(),
+        remote_id: None,
+        part: None,
+        timestamp: None,
+    }];
+    app.upsert(chat.id.clone(), item);
+    let buffer = buffer(&app, 100, 30);
+    let body = (0..30)
+        .find(|y| row_text(&buffer, *y).contains("Booked it"))
+        .expect("body");
+    let start = column_of(&buffer, body, "Booked it").expect("body text");
+    let band = buffer[(start, body)].bg;
+    let edge = (start..buffer.area.width)
+        .rev()
+        .find(|x| buffer[(*x, body)].bg == band)
+        .expect("band edge");
+    assert!(
+        edge > start + 40,
+        "the body row's band spans the transcript"
+    );
+    for y in body + 1..body + 3 {
+        assert!(!row_text(&buffer, y).trim().is_empty(), "note row expected");
+        assert_eq!(
+            buffer[(edge, y)].bg,
+            band,
+            "row {y} must keep the outgoing band:\n{}",
+            rendered(&app)
+        );
+    }
+}
+
+#[test]
+fn light_selected_rows_keep_accent_text_legible() {
+    let mut app = delivery_fixture();
+    app.theme = Theme::Light;
+    app.draft = "/".into();
+    app.draft_cursor = 1;
+    app.command_menu = true;
+    for open_settings in [false, true] {
+        if open_settings {
+            app.command_menu = false;
+            app.draft.clear();
+            app.draft_cursor = 0;
+            app.open_settings();
+        }
+        let buffer = buffer(&app, 100, 30);
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                let cell = &buffer[(x, y)];
+                if cell.symbol().trim().is_empty() || cell.symbol() == "─" || cell.symbol() == "│"
+                {
+                    continue;
+                }
+                if let Some(ratio) = contrast(cell.fg, cell.bg) {
+                    assert!(
+                        ratio >= 4.5,
+                        "{:?} at {x},{y} contrast {ratio:.2} (settings={open_settings})",
+                        cell.symbol()
+                    );
+                }
+            }
+        }
+    }
 }

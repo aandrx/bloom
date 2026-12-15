@@ -1089,6 +1089,12 @@ async fn main() -> Result<()> {
                     bloom_tui::app::Action::SendAttachment { .. } if !app.outbound_allowed() => {
                         app.refuse_outbound();
                     }
+                    bloom_tui::app::Action::SendMessage { ref conversation, .. }
+                    | bloom_tui::app::Action::SendAttachment { ref conversation, .. }
+                        if app.conversation_blocked(conversation) =>
+                    {
+                        app.refuse_blocked();
+                    }
                     bloom_tui::app::Action::SendMessage { attempt, conversation, body } => {
                         let target = Some(conversation.clone());
                         app.begin_send(attempt, target.clone());
@@ -1168,6 +1174,17 @@ async fn main() -> Result<()> {
                     }
                     bloom_tui::app::Action::OpenBloom => {
                         if app.open_bloom() {
+                            // Events already read from the terminal before this
+                            // confirmation must not become composer commands. Stamp
+                            // a read-time cutoff instead of draining the channel:
+                            // a drain would also eat keys the user pressed immediately
+                            // after the screen changed.
+                            startup_input_cutoff = Some(Instant::now());
+                            startup_enter_armed = false;
+                        }
+                    }
+                    bloom_tui::app::Action::OpenReadOnly => {
+                        if app.open_bloom_read_only() {
                             // Events already read from the terminal before this
                             // confirmation must not become composer commands. Stamp
                             // a read-time cutoff instead of draining the channel:

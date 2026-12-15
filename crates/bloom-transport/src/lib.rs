@@ -8,7 +8,7 @@ use std::{
     error::Error,
     fmt,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc,
     },
 };
@@ -73,12 +73,26 @@ impl fmt::Debug for SessionReason {
     }
 }
 
+/// Typed terminal result of one metadata sync.
+///
+/// `IdentityConflict` means the remote listing completed and ordered persistence
+/// ran, but one or more metadata rows were refused because they conflicted with an
+/// existing identity. It is deliberately distinct from a limited remote listing
+/// and from any other persistence failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncOutcome {
+    Complete { observed: u32 },
+    Limited { observed: u32 },
+    IdentityConflict { observed: u32 },
+}
+
 /// A sync completion acknowledgement shared between the engine and persistence consumer.
 /// The consumer marks failed rows before acknowledging; the engine then reports failure instead
 /// of a successful sync result.
 #[derive(Default)]
 pub struct SyncCompletion {
     persistence_failed: AtomicBool,
+    identity_conflicts: AtomicU32,
     acknowledged: Notify,
 }
 
@@ -89,6 +103,14 @@ impl SyncCompletion {
 
     pub fn persistence_failed(&self) -> bool {
         self.persistence_failed.load(Ordering::Acquire)
+    }
+
+    pub fn mark_identity_conflict(&self) {
+        self.identity_conflicts.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn identity_conflicts(&self) -> u32 {
+        self.identity_conflicts.load(Ordering::Acquire)
     }
 
     pub fn acknowledge(&self) {

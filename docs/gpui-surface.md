@@ -1,9 +1,8 @@
-# GPUI surface (bookmark, not started)
+# GPUI surface (step 1 in progress)
 
-**Status: not started, and deliberately so.** The shipped client is the terminal UI in
-`apps/bloom-tui`. This note records the decision and the recommendations for a future
-windowed surface so the reasoning is not lost, and so nobody starts that work by accident
-mid-polish. The active work order is in [implementation-plan.md](implementation-plan.md); this is a future-surface bookmark, not a scheduled implementation.
+**Status: step 1 in progress.** The shipped client is the terminal UI in
+`apps/bloom-tui`. Step 1, a renderer-neutral client core shared by both clients, is tracked in [client-core-plan.md](client-core-plan.md); no GPUI client code exists yet. This note records the decision and the recommendations for the
+windowed surface. The broader work order is in [implementation-plan.md](implementation-plan.md).
 
 ## Why a windowed surface is the eventual target
 

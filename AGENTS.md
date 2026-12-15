@@ -7,6 +7,7 @@
 3. `docs/system-design.md`: current implementation and process/licensing boundary.
 4. `docs/implementation-plan.md`: ordered roadmap and acceptance gates.
 5. `docs/tui.md` and `docs/tui-internals.md` when changing the terminal client.
+6. `docs/client-core-plan.md` for the shared `bloom-client` core and the GPUI client track: issues, file ownership, ordering and the orchestrator runbook.
 
 `docs/README.md` indexes all documents and identifies historical records. Do not execute old wave/task lists or treat static design previews as implemented clients.
 

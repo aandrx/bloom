@@ -49,7 +49,8 @@ Start with [fresh-session handoff](handoff.md). The root [AGENTS.md](../AGENTS.m
 | [Multi-service research and proposed plan](multi-service-research.md) | Deferred Slack/Discord feasibility, policy/access limits, service-native navigation and staged acceptance gates; not implemented connectors |
 | [Engine-sidecar evidence](engine-sidecar.md) | Historical research/authorized live experiments plus updated integration boundaries; not current-checkout live proof |
 | [IDS validation gate](ids-validation-gate.md) | Independent registration remains blocked; existing-engine reuse does not open this gate |
-| [GPUI bookmark](gpui-surface.md) | Deferred surface exploration; no working GUI implementation or scheduled port |
+| [GPUI bookmark](gpui-surface.md) | Windowed-surface decision record and spike results; no working GUI client yet |
+| [Client core plan](client-core-plan.md) | GPUI step 1 issues: renderer-neutral `bloom-client` crate shared by the TUI and a future windowed client (in progress) |
 | [Earlier product audit](product-audit.md) | Earlier completed iteration; baseline findings/counts/scores are historical |
 | [Earlier UX upgrade](tui-ux-upgrade.md) | Codex references and past design decisions; do not redispatch its phases |
 | [Earlier reliability follow-up](tui-reliability-next.md) | Historical investigation and durable-send design constraints; not an active task queue |

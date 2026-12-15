@@ -1115,6 +1115,34 @@ done
     path
 }
 
+/// A sidecar that returns one healthy metadata row and one row that conflicts
+/// with an existing stored identity, then completes the remote sync.
+fn fake_sidecar_sync_identity_conflict(dir: &std::path::Path) -> PathBuf {
+    let path = dir.join("fake_engine_sync_identity_conflict.sh");
+    let script = r#"#!/bin/sh
+cat <<'FRAMES'
+{"version":1,"type":"ready","engine_version":"fake","handles":["mailto:me@example.invalid"],"capabilities":{"send":true,"history":false}}
+FRAMES
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"sync_conversations"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"request_id":\([0-9]*\).*/\1/p')
+      printf '{"version":1,"type":"conversation","sequence":1,"conversation":{"guid":"iMessage;-;healthy@example.invalid","title":"Healthy","participants":["mailto:healthy@example.invalid","mailto:me@example.invalid"],"is_group":false}}\n'
+      printf '{"version":1,"type":"conversation","sequence":2,"conversation":{"guid":"iMessage;-;conflict@example.invalid","title":"Conflicting group","participants":["mailto:person@example.invalid","mailto:me@example.invalid"],"is_group":true}}\n'
+      printf '{"version":1,"type":"sync_result","request_id":%s,"status":"complete","conversations":2}\n' "$id"
+      ;;
+    *'"type":"shutdown"'*)
+      printf '{"version":1,"type":"shutdown_ack","request_id":1}\n'
+      exit 0
+      ;;
+  esac
+done
+"#;
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
 /// A sidecar with no usable cloud client: the explicit sync must report a
 /// terminal failure, never a valid empty listing. This is the daemon-side
 /// counterpart of the Dart engine's missing-client branch.
@@ -1236,6 +1264,182 @@ async fn explicit_startup_refresh_opens_readiness_after_persistence() {
             .len(),
         1,
         "readiness must follow the ordered persistence barrier"
+    );
+
+    let report = supervisor
+        .shutdown(Duration::from_secs(5))
+        .await
+        .expect("shutdown completes");
+    assert!(!report.drain_incomplete);
+    persistence.abort();
+}
+
+#[tokio::test]
+async fn identity_conflict_after_complete_sync_blocks_that_chat_and_reads_without_linking() {
+    use bloom_domain::{
+        Conversation, ConversationId, ConversationKind, Handle, HandleKind, Participant,
+        TransportId,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    fs::create_dir(&private).unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = fake_sidecar_sync_identity_conflict(dir.path());
+
+    let store = EncryptedStore::open(private.join("store.db"), &TestSecrets).unwrap();
+    let store = Arc::new(Mutex::new(store));
+    let transport = TransportId::new("openbubbles").unwrap();
+    let conflict_id =
+        ConversationId::new(transport.clone(), "iMessage;-;conflict@example.invalid").unwrap();
+    let duplicate_id =
+        ConversationId::new(transport.clone(), "iMessage;-;duplicate@example.invalid").unwrap();
+    let healthy_id =
+        ConversationId::new(transport.clone(), "iMessage;-;healthy@example.invalid").unwrap();
+    let person = Handle::new(HandleKind::Email, "person@example.invalid").unwrap();
+    let stored_conflict = Conversation {
+        id: conflict_id.clone(),
+        remote_id: conflict_id.value().to_owned(),
+        kind: ConversationKind::Direct,
+        title: Some("Stored conflict".into()),
+        participants: vec![Participant {
+            handle: person.clone(),
+            display_name: None,
+            is_me: false,
+        }],
+        created_at: 1,
+        last_message_at: None,
+        aliases: Vec::new(),
+        preview: None,
+    };
+    // Listing-time reconciliation would normally link these two exact handles.
+    // The conflict path must leave both rows untouched.
+    let stored_duplicate = Conversation {
+        id: duplicate_id.clone(),
+        remote_id: duplicate_id.value().to_owned(),
+        kind: ConversationKind::Direct,
+        title: Some("Stored duplicate".into()),
+        participants: vec![Participant {
+            handle: person,
+            display_name: None,
+            is_me: false,
+        }],
+        created_at: 1,
+        last_message_at: None,
+        aliases: Vec::new(),
+        preview: None,
+    };
+    {
+        let mut guard = store.lock().unwrap();
+        store::upsert_conversation(&mut guard, &stored_conflict).unwrap();
+        store::upsert_conversation(&mut guard, &stored_duplicate).unwrap();
+    }
+
+    let hub = SubscriptionHub::with_default_capacity();
+    let mut subscriber = hub.subscribe();
+    let readiness = Readiness::new_starting(hub.clone());
+    let engine = Arc::new(Engine::new(EngineConfig {
+        sync_chats: false,
+        dart_executable: fake,
+        script: PathBuf::from("ignored"),
+        state_dir: private.clone(),
+        library: PathBuf::from("ignored"),
+    }));
+    let (sink, events) = mpsc::channel(64);
+    let mut supervisor = Supervisor::new(engine.clone(), sink);
+    let service = Arc::new(Service::with_engine_slot_and_readiness(
+        store.clone(),
+        bloomd::engine::engine_slot(engine),
+        hub,
+        readiness.clone(),
+    ));
+    let persistence = tokio::spawn(service.clone().persist_events(events));
+    supervisor.start().await.expect("engine starts");
+
+    service.clone().run_sync_for_generation(1).await;
+
+    // One conflicting chat is scoped: the account opens, that chat is blocked.
+    let snapshot = readiness.snapshot();
+    assert!(snapshot.can_send);
+    assert_eq!(snapshot.phase, bloom_ipc::ReadinessPhase::Ready);
+    assert_eq!(snapshot.bounded_error, None);
+    assert_eq!(snapshot.blocked_conversations, vec![conflict_id.clone()]);
+    assert_eq!(
+        snapshot.observed_records, 1,
+        "a refused row must not be counted as persisted"
+    );
+
+    {
+        let guard = store.lock().unwrap();
+        assert_eq!(
+            store::get_conversation(&guard, &conflict_id)
+                .unwrap()
+                .expect("stored row remains"),
+            stored_conflict,
+            "a conflicting row is rejected unchanged and never merged"
+        );
+        assert!(
+            store::get_conversation(&guard, &healthy_id)
+                .unwrap()
+                .is_some(),
+            "healthy rows before the conflict are still persisted"
+        );
+    }
+
+    let listed = service.list_conversations().await.unwrap();
+    assert_eq!(listed.len(), 3);
+    assert!(
+        listed.iter().all(|row| row.aliases.is_empty()),
+        "identity-conflict readiness must not auto-link rows while listing"
+    );
+    assert!(listed.iter().any(|row| row.id == conflict_id));
+    assert!(listed.iter().any(|row| row.id == duplicate_id));
+    assert!(listed.iter().any(|row| row.id == healthy_id));
+
+    assert_eq!(
+        service
+            .send(
+                conflict_id.clone(),
+                OutgoingBody {
+                    parts: vec![MessagePart::Text("must not send".into())],
+                },
+            )
+            .await,
+        Err(bloom_ipc::ProtocolError::ConversationBlocked),
+        "the conflicting chat stays closed to sends"
+    );
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if matches!(
+                subscriber.recv().await.unwrap().event,
+                EventKind::ConversationsChanged
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("conflict-only completion still publishes the healthy refresh");
+
+    assert_eq!(
+        service.sync_conversations().await.unwrap(),
+        (bloom_ipc::ConversationSyncStatus::IdentityConflict, 1),
+        "manual sync claims only the persisted row"
+    );
+    assert!(readiness.can_send());
+    assert_eq!(
+        readiness.snapshot().blocked_conversations,
+        vec![conflict_id.clone()]
+    );
+    assert!(
+        service
+            .list_conversations()
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| row.aliases.is_empty()),
+        "a repeated scoped conflict still never links"
     );
 
     let report = supervisor

@@ -92,6 +92,10 @@ pub struct StartupState {
     draft_ready: bool,
     draft_owner: Option<DraftKey>,
     opened: bool,
+    /// This client was explicitly opened without messaging because the
+    /// daemon reported an identity-only metadata conflict. It is sticky for the
+    /// life of this TUI session, even if a later readiness packet is clean.
+    read_only: bool,
     failure: Option<StartupFailure>,
     retrying: bool,
     /// Monotonic local attempt. Retry, disconnect, and a changed readiness
@@ -138,6 +142,7 @@ impl StartupState {
             can_send: false,
             engine_ready: false,
             bounded_error: None,
+            blocked_conversations: Vec::new(),
         }
     }
 
@@ -149,6 +154,7 @@ impl StartupState {
             draft_ready: false,
             draft_owner: None,
             opened: false,
+            read_only: false,
             failure: None,
             retrying: false,
             bootstrap_attempt: 0,
@@ -174,12 +180,14 @@ impl StartupState {
                 can_send: true,
                 engine_ready: true,
                 bounded_error: None,
+                blocked_conversations: Vec::new(),
             },
             connected: true,
             snapshot_ready: true,
             draft_ready: true,
             draft_owner: None,
             opened: true,
+            read_only: false,
             failure: None,
             retrying: false,
             bootstrap_attempt: 1,
@@ -199,6 +207,16 @@ impl StartupState {
 
     pub fn opened(&self) -> bool {
         self.opened
+    }
+
+    /// Chats the daemon blocked for an identity conflict in the latest listing.
+    /// Empty unless the current readiness is a scoped conflict.
+    pub fn blocked_conversations(&self) -> &[bloom_domain::ConversationId] {
+        &self.readiness.blocked_conversations
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.read_only
     }
 
     pub fn overlay_visible(&self) -> bool {
@@ -247,7 +265,34 @@ impl StartupState {
     }
 
     pub fn can_send(&self) -> bool {
-        self.opened && self.can_confirm()
+        self.opened && !self.read_only && self.can_confirm()
+    }
+
+    /// The one bounded condition where local reading is still useful: the
+    /// daemon completed a limited refresh whose only attached reason is an
+    /// identity conflict. Ordinary Limited, hard failures, and a closed send
+    /// gate with any other reason remain startup failures.
+    fn identity_conflict_limited(&self) -> bool {
+        self.readiness.phase == ReadinessPhase::Limited
+            && self.readiness.outcome == Some(ReadinessOutcome::Limited)
+            && self.readiness.bounded_error == Some(ReadinessError::IdentityConflict)
+            && !self.readiness.can_send
+    }
+
+    /// Read-only entry still needs an explicit confirmation, a live connection,
+    /// and a local snapshot plus selected draft loaded for the current readiness.
+    pub fn can_confirm_read_only(&self) -> bool {
+        if self.opened {
+            return false;
+        }
+        let current_identity = ReadinessIdentity::from_snapshot(&self.readiness);
+        let conflict_ready = self.failure.is_none()
+            && self.connected
+            && self.identity_conflict_limited()
+            && self.snapshot_ready
+            && self.draft_ready
+            && self.bootstrap_readiness == Some(current_identity);
+        conflict_ready || (self.read_only && self.can_confirm())
     }
 
     pub fn is_loading(&self) -> bool {
@@ -259,10 +304,22 @@ impl StartupState {
     }
 
     pub fn confirm_open(&mut self) -> bool {
+        if self.read_only {
+            return self.confirm_read_only();
+        }
         if self.opened || !self.can_confirm() {
             return false;
         }
         self.opened = true;
+        true
+    }
+
+    pub fn confirm_read_only(&mut self) -> bool {
+        if self.opened || !self.can_confirm_read_only() {
+            return false;
+        }
+        self.opened = true;
+        self.read_only = true;
         true
     }
 
@@ -340,7 +397,7 @@ impl StartupState {
         } else if let Some(failure) = self.failure_from_readiness() {
             self.failure = Some(failure);
             self.opened = false;
-        } else if self.metadata_complete() {
+        } else if self.metadata_complete() || self.identity_conflict_limited() {
             self.failure = None;
             self.retrying = false;
         }
@@ -547,7 +604,7 @@ impl StartupState {
             || self.bootstrap_replacement_used
             || self.bootstrap_pending.is_some()
             || self.bootstrap_in_flight.is_some()
-            || !self.metadata_complete()
+            || !(self.metadata_complete() || self.identity_conflict_limited())
         {
             return;
         }
@@ -566,6 +623,9 @@ impl StartupState {
     }
 
     fn failure_from_readiness(&self) -> Option<StartupFailure> {
+        if self.identity_conflict_limited() {
+            return None;
+        }
         if self.readiness.phase == ReadinessPhase::Limited
             || self.readiness.outcome == Some(ReadinessOutcome::Limited)
         {
@@ -582,6 +642,9 @@ impl StartupState {
             Some(ReadinessError::Failed) | None => StartupFailure::Failed,
             Some(ReadinessError::Protocol) => StartupFailure::Protocol,
             Some(ReadinessError::Internal) => StartupFailure::Internal,
+            // An identity conflict is actionable only as the exact Limited
+            // condition above. Any other readiness shape is still a hard stop.
+            Some(ReadinessError::IdentityConflict) => StartupFailure::Failed,
         })
     }
 }
@@ -601,6 +664,7 @@ mod tests {
             can_send: phase == ReadinessPhase::Ready && outcome == Some(ReadinessOutcome::Complete),
             engine_ready: true,
             bounded_error: None,
+            blocked_conversations: Vec::new(),
         }
     }
 
@@ -959,6 +1023,106 @@ mod tests {
         assert_eq!(startup.observed_records(), 3);
         assert_eq!(startup.completed_checks(), 5);
         assert!(startup.can_confirm());
+    }
+
+    fn identity_conflict_snapshot() -> ReadinessSnapshot {
+        let mut state = snapshot(ReadinessPhase::Limited, Some(ReadinessOutcome::Limited));
+        state.can_send = false;
+        state.bounded_error = Some(ReadinessError::IdentityConflict);
+        state
+    }
+
+    fn complete_read_only_startup(startup: &mut StartupState) {
+        startup.observe_connection(ConnectionState::Connected);
+        startup.observe_readiness(identity_conflict_snapshot());
+        complete_bootstrap(startup);
+        startup.observe_draft_ready(None);
+    }
+
+    #[test]
+    fn identity_conflict_offers_explicit_read_only_after_the_local_bootstrap() {
+        let mut startup = StartupState::loading();
+        startup.observe_connection(ConnectionState::Connected);
+        startup.observe_readiness(identity_conflict_snapshot());
+        assert_eq!(startup.failure(), None);
+        assert!(!startup.can_confirm());
+        assert!(
+            !startup.can_confirm_read_only(),
+            "the local snapshot and draft are still required"
+        );
+        complete_bootstrap(&mut startup);
+        assert!(!startup.can_confirm_read_only());
+        startup.observe_draft_ready(None);
+        assert!(startup.can_confirm_read_only());
+        assert!(startup.confirm_read_only());
+        assert!(startup.opened());
+        assert!(startup.read_only());
+        assert!(!startup.can_send());
+    }
+
+    #[test]
+    fn ordinary_limited_or_hard_failure_never_offers_read_only() {
+        let mut limited = StartupState::loading();
+        limited.observe_connection(ConnectionState::Connected);
+        let mut state = snapshot(ReadinessPhase::Limited, Some(ReadinessOutcome::Limited));
+        state.can_send = false;
+        state.bounded_error = Some(ReadinessError::Limited);
+        limited.observe_readiness(state);
+        limited.observe_snapshot();
+        limited.observe_draft_ready(None);
+        assert_eq!(limited.failure(), Some(StartupFailure::Limited));
+        assert!(!limited.can_confirm_read_only());
+        assert!(!limited.confirm_read_only());
+
+        let mut hard = StartupState::loading();
+        hard.observe_connection(ConnectionState::Connected);
+        let mut state = snapshot(ReadinessPhase::Failed, Some(ReadinessOutcome::Failed));
+        state.bounded_error = Some(ReadinessError::IdentityConflict);
+        hard.observe_readiness(state);
+        assert_eq!(hard.failure(), Some(StartupFailure::Failed));
+        assert!(!hard.can_confirm_read_only());
+        assert!(!hard.confirm_read_only());
+    }
+
+    #[test]
+    fn explicitly_opened_read_only_stays_read_only_after_a_clean_ready() {
+        let mut startup = StartupState::loading();
+        complete_read_only_startup(&mut startup);
+        assert!(startup.confirm_read_only());
+
+        let mut newer = snapshot(ReadinessPhase::Ready, Some(ReadinessOutcome::Complete));
+        newer.revision = 2;
+        startup.observe_readiness(newer);
+        assert!(startup.read_only());
+        assert!(startup.opened());
+        assert!(startup.can_confirm());
+        assert!(!startup.can_send());
+        assert!(!startup.confirm_open(), "already open");
+    }
+
+    #[test]
+    fn read_only_choice_survives_a_reconnect_with_a_clean_ready() {
+        let mut startup = StartupState::loading();
+        complete_read_only_startup(&mut startup);
+        assert!(startup.confirm_read_only());
+
+        startup.observe_connection(ConnectionState::Disconnected);
+        assert!(startup.read_only());
+        assert!(!startup.opened());
+        startup.observe_connection(ConnectionState::Connected);
+        startup.observe_readiness(snapshot(
+            ReadinessPhase::Ready,
+            Some(ReadinessOutcome::Complete),
+        ));
+        complete_bootstrap(&mut startup);
+        startup.observe_draft_ready(None);
+
+        assert!(startup.read_only());
+        assert!(startup.can_confirm());
+        assert!(startup.can_confirm_read_only());
+        assert!(startup.confirm_open());
+        assert!(startup.read_only());
+        assert!(!startup.can_send());
     }
 
     #[test]
