@@ -10,10 +10,33 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+/// Serialize stub writes/spawns in this test binary. Forking while another test
+/// thread holds a writable descriptor to a stub inode can make the kernel
+/// reject the following exec with `ETXTBSY` ("Text file busy").
+fn serial() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn write_script(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    // Write beside the final path and rename it into place, so a parallel test
+    // can never exec a script through a still-open writable descriptor
+    // (`ETXTBSY` / "Text file busy").
+    static NEXT_SCRIPT: AtomicU64 = AtomicU64::new(1);
+    let name = path
+        .file_name()
+        .expect("script path has a file name")
+        .to_string_lossy();
+    let temporary = path.with_file_name(format!(
+        ".{name}.{}.tmp",
+        NEXT_SCRIPT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&temporary, body).unwrap();
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&temporary, path).unwrap();
 }
 
 /// A daemon stub that binds the requested socket and then sleeps until killed.
@@ -75,6 +98,7 @@ fn process_is_alive(pid: i32) -> bool {
 
 #[test]
 fn starts_a_daemon_runs_the_tui_and_stops_its_own_daemon() {
+    let _serial = serial();
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("bloomd.sock");
     let log = directory.path().join("private/bloomd.log");
@@ -104,6 +128,7 @@ fn starts_a_daemon_runs_the_tui_and_stops_its_own_daemon() {
 
 #[test]
 fn reuses_an_already_listening_daemon_instead_of_starting_one() {
+    let _serial = serial();
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("bloomd.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -129,6 +154,7 @@ fn reuses_an_already_listening_daemon_instead_of_starting_one() {
 
 #[test]
 fn a_daemon_that_exits_during_startup_is_reported_without_running_the_tui() {
+    let _serial = serial();
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("bloomd.sock");
     let probe = directory.path().join("tui.probe");
@@ -151,6 +177,7 @@ fn a_daemon_that_exits_during_startup_is_reported_without_running_the_tui() {
 
 #[test]
 fn gui_starts_a_daemon_passes_the_explicit_socket_and_stops_its_own_daemon() {
+    let _serial = serial();
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("bloomd.sock");
     let log = directory.path().join("private/bloomd.log");
@@ -180,6 +207,7 @@ fn gui_starts_a_daemon_passes_the_explicit_socket_and_stops_its_own_daemon() {
 
 #[test]
 fn gui_exit_status_is_returned_after_stopping_its_own_daemon() {
+    let _serial = serial();
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("bloomd.sock");
     let pid_file = directory.path().join("daemon.pid");
@@ -207,6 +235,7 @@ fn gui_exit_status_is_returned_after_stopping_its_own_daemon() {
 
 #[test]
 fn gui_reuses_an_already_listening_daemon_without_owning_it() {
+    let _serial = serial();
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("bloomd.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -231,6 +260,7 @@ fn gui_reuses_an_already_listening_daemon_without_owning_it() {
 
 #[test]
 fn missing_gui_binary_fails_without_starting_a_daemon_or_running_the_tui() {
+    let _serial = serial();
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("bloomd.sock");
     let pid_file = directory.path().join("daemon.pid");
@@ -251,6 +281,7 @@ fn missing_gui_binary_fails_without_starting_a_daemon_or_running_the_tui() {
 
 #[test]
 fn gui_is_not_launched_when_the_daemon_fails_to_start() {
+    let _serial = serial();
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("bloomd.sock");
     let probe = directory.path().join("gui.probe");
@@ -273,6 +304,7 @@ fn gui_is_not_launched_when_the_daemon_fails_to_start() {
 
 #[test]
 fn gui_exec_failure_cleans_up_the_owned_daemon() {
+    let _serial = serial();
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("bloomd.sock");
     let pid_file = directory.path().join("daemon.pid");
