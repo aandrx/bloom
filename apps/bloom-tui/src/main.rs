@@ -1058,7 +1058,7 @@ async fn main() -> Result<()> {
                     bloom_tui::app::Action::Quit => {
                         // Give an in-flight send a bounded chance to settle before
                         // flushing drafts, so restart cannot resend a delivered body.
-                        if app.pending_send_attempt.is_some() {
+                        if app.outbox.pending_send_attempt().is_some() {
                             let settle = tokio::time::timeout(
                                 Duration::from_secs(1),
                                 send_rx.recv(),
@@ -1066,7 +1066,7 @@ async fn main() -> Result<()> {
                             .await;
                             if let Ok(Some((attempt, conversation, result))) = settle {
                                 app.finish_send_receipt(attempt, conversation, result);
-                            } else if app.pending_send_attempt.is_some() {
+                            } else if app.outbox.pending_send_attempt().is_some() {
                                 app.mark_pending_send_uncertain();
                             }
                         }

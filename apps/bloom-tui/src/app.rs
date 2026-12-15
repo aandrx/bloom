@@ -6,6 +6,8 @@ use crate::drafts::DraftMap;
 use crate::startup::{StartupFailure, StartupState};
 use crate::ui::{Hit, HitMap};
 use bloom_client::input::{Key, KeyInput, MouseButton, MouseKind};
+use bloom_client::outbox::{FinishOutcome, Outbox, ParkedBody};
+pub use bloom_client::outbox::{SendFailure, SendFeedback, SendPhase};
 use bloom_domain::{
     Conversation, ConversationId, ConversationKind, Handle, HandleKind, Message, MessageId,
     Participant, TransportId,
@@ -108,70 +110,13 @@ pub enum Action {
     RetryStartup,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SendPhase {
-    Sending,
-    Sent,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecoveryDraft {
-    pub attempt: u64,
-    pub target: Option<ConversationId>,
-    pub origin: Option<ConversationId>,
-    pub origin_focus: Focus,
-    pub address: Option<String>,
-    pub body: String,
-    pub uncertain: bool,
-}
-
-/// A durable copy of a submitted body kept until its send is acknowledged. It
-/// belongs to the original owner, not to whatever composer is active afterwards.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// TUI view of the core recovery record, keyed by its draft owner and focus.
 #[doc(hidden)]
-pub struct ParkedSendDraft {
-    pub owner: DraftOwner,
-    pub attempt: u64,
-    pub saved: SavedDraft,
-}
+pub type RecoveryDraft = bloom_client::outbox::RecoveryDraft<DraftOwner, Focus>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SendFailure {
-    pub message: String,
-    pub uncertain: bool,
-}
-
-impl From<bloom_ipc::client::ClientError> for SendFailure {
-    fn from(error: bloom_ipc::client::ClientError) -> Self {
-        Self {
-            message: crate::diagnostics::safe_reason(&error).into(),
-            uncertain: crate::diagnostics::is_uncertain(&error),
-        }
-    }
-}
-
-impl From<&str> for SendFailure {
-    fn from(message: &str) -> Self {
-        Self {
-            message: message.into(),
-            uncertain: false,
-        }
-    }
-}
-
-/// An accepted new-chat send awaiting its correlated message and chat metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingStartNavigation {
-    message_id: MessageId,
-    origin: Option<ConversationId>,
-    origin_focus: Focus,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SendFeedback {
-    pub conversation: Option<ConversationId>,
-    pub phase: SendPhase,
-}
+/// TUI view of an accepted new-chat send awaiting its correlated message.
+#[doc(hidden)]
+pub type PendingStartNavigation = bloom_client::outbox::PendingStartNavigation<DraftOwner, Focus>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmojiSuggestion {
@@ -569,15 +514,9 @@ pub struct App {
     /// An accepted `/attach` command awaiting transfer to the shell.
     pub pending_attachment_send: Option<(ConversationId, String)>,
     pub sync_in_flight: bool,
-    pub send_feedback: Option<SendFeedback>,
-    pub recoverable_send: Option<RecoveryDraft>,
-    /// Durable draft for an in-flight send, keyed by its original owner.
+    /// Send-attempt, feedback, recovery and parked-draft state.
     #[doc(hidden)]
-    pub parked_send: Option<ParkedSendDraft>,
-    pub deferred_sends: VecDeque<RecoveryDraft>,
-    pub next_send_attempt: u64,
-    pub pending_send_attempt: Option<u64>,
-    pub pending_start_navigation: Option<PendingStartNavigation>,
+    pub outbox: Outbox<DraftOwner, Focus>,
     /// Local-only nickname overrides, keyed by stable participant handle.
     pub nicknames: HashMap<String, String>,
     /// Filterable command menu is only active while composing.
@@ -805,13 +744,7 @@ impl Default for App {
             attachment_send_in_flight: None,
             pending_attachment_send: None,
             sync_in_flight: false,
-            send_feedback: None,
-            recoverable_send: None,
-            parked_send: None,
-            deferred_sends: VecDeque::new(),
-            next_send_attempt: 1,
-            pending_send_attempt: None,
-            pending_start_navigation: None,
+            outbox: Outbox::new(),
             nicknames: HashMap::new(),
             command_menu: false,
             command_selection: 0,
@@ -1605,7 +1538,7 @@ impl App {
             // cancel its page or block the next chat's own request.
             self.scroll_to_newest();
             self.transcript_viewport = None;
-            self.send_feedback = None;
+            self.outbox.clear_send_feedback();
             if self.suspended_composition.is_none() {
                 let next = if self.new_conversation {
                     Some(DraftOwner::NewChat(self.pending_address.clone()))
@@ -1778,42 +1711,32 @@ impl App {
     fn park_send_draft(&mut self, owner: DraftOwner, body: String, attempt: u64) {
         // A deferred failure keeps its own parked copy. Move it into the normal
         // draft map before this send parks, so a later send cannot overwrite it.
-        if let Some(previous) = self.parked_send.take() {
-            if !previous.saved.text.is_empty() {
-                self.drafts.entry(previous.owner).or_insert(previous.saved);
+        let saved = ParkedBody::submitted(body, self.pasted_body, self.draft_uncertain);
+        if let Some((previous_owner, previous)) = self.outbox.park_send_draft(owner, attempt, saved)
+        {
+            if !previous.text.is_empty() {
+                self.drafts.entry(previous_owner).or_insert(SavedDraft {
+                    text: previous.text,
+                    cursor: previous.cursor,
+                    pasted_body: previous.pasted_body,
+                    uncertain: previous.uncertain,
+                });
             }
         }
-        self.parked_send = Some(ParkedSendDraft {
-            owner,
-            attempt,
-            saved: SavedDraft {
-                cursor: body.graphemes(true).count(),
-                text: body,
-                pasted_body: self.pasted_body,
-                uncertain: self.draft_uncertain,
-            },
-        });
     }
 
     /// A quit that could not settle a send leaves the parked draft marked
     /// uncertain, so a restored composer never implies confirmed delivery.
-    pub fn mark_pending_send_uncertain(&mut self) {
-        if self.pending_send_attempt.is_some() {
-            if let Some(parked) = self.parked_send.as_mut() {
-                parked.saved.uncertain = true;
-            }
+    pub fn mark_pending_send_uncertain(&mut self) -> bool {
+        let pending = self.outbox.mark_pending_send_uncertain();
+        if pending {
             self.draft_uncertain = true;
         }
+        pending
     }
 
     fn clear_parked_send(&mut self, attempt: u64) {
-        if self
-            .parked_send
-            .as_ref()
-            .is_some_and(|parked| parked.attempt == attempt)
-        {
-            self.parked_send = None;
-        }
+        self.outbox.clear_parked_send(attempt);
     }
 
     /// Retire the active buffer and its saved copy, e.g. after a message is sent.
@@ -1891,8 +1814,8 @@ impl App {
             // parked copy for the same owner while its send is still in flight.
             if self.draft.is_empty() {
                 if !self
-                    .parked_send
-                    .as_ref()
+                    .outbox
+                    .parked_send()
                     .is_some_and(|parked| parked.owner == *owner)
                 {
                     merge(
@@ -1924,8 +1847,14 @@ impl App {
                 merge(&mut map, owner, &snapshot.saved);
             }
         }
-        if let Some(parked) = &self.parked_send {
-            merge_if_present(&mut map, &parked.owner, &parked.saved);
+        if let Some(parked) = self.outbox.parked_send() {
+            let saved = SavedDraft {
+                text: parked.saved.text.clone(),
+                cursor: parked.saved.cursor,
+                pasted_body: parked.saved.pasted_body,
+                uncertain: parked.saved.uncertain,
+            };
+            merge_if_present(&mut map, &parked.owner, &saved);
         }
         map
     }
@@ -3230,7 +3159,8 @@ impl App {
     /// moves on to the body so a new conversation cannot be started with a
     /// placeholder message.
     pub fn submit_intent(&mut self) -> CompositionIntent {
-        if self.pending_send_attempt.is_some() || self.attachment_send_in_flight.is_some() {
+        if self.outbox.pending_send_attempt().is_some() || self.attachment_send_in_flight.is_some()
+        {
             return CompositionIntent::None;
         }
         let value = if self.new_conversation && self.pending_address.is_none() {
@@ -4428,7 +4358,7 @@ impl App {
             self.error = Some("An attachment is already being sent.".into());
             return;
         }
-        if self.pending_send_attempt.is_some() {
+        if self.outbox.pending_send_attempt().is_some() {
             self.error = Some("Wait for the current message to finish.".into());
             return;
         }
@@ -4488,17 +4418,10 @@ impl App {
     /// input line is already empty. Prompt contents remain ordinary text, so `q`
     /// only quits from the plain conversation list.
     pub fn begin_send(&mut self, attempt: u64, conversation: Option<ConversationId>) {
-        if self.pending_send_attempt.is_some() {
-            return;
+        if self.outbox.begin_send(attempt, conversation) {
+            self.error = None;
+            self.notice = None;
         }
-        self.pending_start_navigation = None;
-        self.pending_send_attempt = Some(attempt);
-        self.error = None;
-        self.notice = None;
-        self.send_feedback = Some(SendFeedback {
-            conversation,
-            phase: SendPhase::Sending,
-        });
     }
 
     /// Preserve the daemon's accepted message identity for safe new-chat navigation.
@@ -4508,39 +4431,40 @@ impl App {
         conversation: Option<ConversationId>,
         result: Result<MessageId, SendFailure>,
     ) {
-        if self.pending_send_attempt != Some(attempt) {
+        let selected = self.selected.clone().map(DraftOwner::Conversation);
+        let expected_target = conversation.clone().map(DraftOwner::Conversation);
+        let origin_focus = self.focus;
+        let composing = self.composing;
+        let prompt_available = self.recovery_prompt_available();
+        let draft_empty = self.draft.is_empty();
+        let outcome =
+            self.outbox
+                .finish_send_receipt(attempt, conversation, result, move |recovery| {
+                    recovery.target == expected_target
+                        && recovery.origin == selected
+                        && recovery.origin_focus == origin_focus
+                        && composing
+                        && prompt_available
+                        && draft_empty
+                });
+        if matches!(outcome, FinishOutcome::Ignored) {
             return;
         }
-        let navigation = if conversation.is_none() {
-            result.as_ref().ok().and_then(|message_id| {
-                self.recoverable_send
-                    .as_ref()
-                    .filter(|draft| draft.attempt == attempt && draft.target.is_none())
-                    .map(|draft| PendingStartNavigation {
-                        message_id: message_id.clone(),
-                        origin: draft.origin.clone(),
-                        origin_focus: draft.origin_focus,
-                    })
-            })
-        } else {
-            None
-        };
-        self.finish_send(attempt, conversation, result.map(|_| ()));
-        self.pending_start_navigation = navigation;
+        self.apply_finish_outcome(outcome);
         self.resolve_completed_start();
     }
 
     fn resolve_completed_start(&mut self) {
-        let Some(navigation) = self.pending_start_navigation.clone() else {
+        let Some(navigation) = self.outbox.pending_start_navigation().cloned() else {
             return;
         };
         if !self.draft.is_empty()
             || !self.composing
             || self.focus != navigation.origin_focus
             || !self.recovery_prompt_available()
-            || self.pending_send_attempt.is_some()
+            || self.outbox.pending_send_attempt().is_some()
         {
-            self.pending_start_navigation = None;
+            self.outbox.clear_pending_start_navigation();
             return;
         }
         let targets: HashSet<_> = self
@@ -4562,23 +4486,39 @@ impl App {
             return;
         }
         let target = targets.into_iter().next().expect("one correlated target");
-        let original_selected = self.selected == navigation.origin
+        let selected = self.selected.clone().map(DraftOwner::Conversation);
+        let original_selected = selected == navigation.origin
             || self.conversations.iter().any(|chat| {
                 self.selected.as_ref() == Some(&chat.id)
-                    && navigation
-                        .origin
-                        .as_ref()
-                        .is_some_and(|origin| chat.aliases.contains(origin))
+                    && navigation.origin.as_ref().is_some_and(|origin| {
+                        matches!(
+                            origin,
+                            DraftOwner::Conversation(origin) if chat.aliases.contains(origin)
+                        )
+                    })
             });
-        self.pending_start_navigation = None;
+        self.outbox.clear_pending_start_navigation();
         if !original_selected && self.selected.as_ref() != Some(&target) {
             return;
         }
         self.select(Some(target.clone()));
-        self.send_feedback = Some(SendFeedback {
-            conversation: Some(target),
-            phase: SendPhase::Sent,
-        });
+        self.outbox.set_sent_feedback(Some(target));
+    }
+
+    fn apply_finish_outcome(&mut self, outcome: FinishOutcome<DraftOwner, Focus>) {
+        match outcome {
+            FinishOutcome::Ignored => {}
+            FinishOutcome::Sent => {
+                self.error = None;
+                self.notice = None;
+            }
+            FinishOutcome::Failed { message, restored } => {
+                if let Some(recovery) = restored {
+                    self.restore_send_draft(recovery);
+                }
+                self.error = Some(message);
+            }
+        }
     }
 
     pub fn finish_send(
@@ -4587,45 +4527,23 @@ impl App {
         conversation: Option<ConversationId>,
         result: Result<(), SendFailure>,
     ) {
-        if self.pending_send_attempt != Some(attempt) {
-            return;
-        }
-        self.pending_send_attempt = None;
-        let recovery = self.recoverable_send.take();
-        match result {
-            Ok(()) => {
-                self.clear_parked_send(attempt);
-                self.error = None;
-                self.notice = None;
-                self.send_feedback = Some(SendFeedback {
-                    conversation,
-                    phase: SendPhase::Sent,
-                });
-            }
-            Err(error) => {
-                self.send_feedback = None;
-                let mut message = error.message;
-                if let Some(mut recovery) = recovery.filter(|r| r.attempt == attempt) {
-                    // Keep the parked copy while recovery is deferred; only a
-                    // restored composer (or a later send) retires it.
-                    recovery.uncertain = error.uncertain;
-                    if recovery.target == conversation
-                        && self.selected == recovery.origin
-                        && self.focus == recovery.origin_focus
-                        && self.composing
-                        && self.recovery_prompt_available()
-                        && self.draft.is_empty()
-                    {
-                        self.clear_parked_send(attempt);
-                        self.restore_send_draft(recovery);
-                    } else {
-                        self.deferred_sends.push_back(recovery);
-                        message.push_str(" Draft saved; Ctrl+R recovers it in the original chat.");
-                    }
-                }
-                self.error = Some(message);
-            }
-        }
+        let selected = self.selected.clone().map(DraftOwner::Conversation);
+        let expected_target = conversation.clone().map(DraftOwner::Conversation);
+        let origin_focus = self.focus;
+        let composing = self.composing;
+        let prompt_available = self.recovery_prompt_available();
+        let draft_empty = self.draft.is_empty();
+        let outcome = self
+            .outbox
+            .finish_send(attempt, conversation, result, move |recovery| {
+                recovery.target == expected_target
+                    && recovery.origin == selected
+                    && recovery.origin_focus == origin_focus
+                    && composing
+                    && prompt_available
+                    && draft_empty
+            });
+        self.apply_finish_outcome(outcome);
     }
 
     fn recovery_prompt_available(&self) -> bool {
@@ -4704,12 +4622,7 @@ impl App {
     }
 
     pub fn visible_send_feedback(&self) -> Option<&SendFeedback> {
-        self.send_feedback.as_ref().filter(|feedback| {
-            feedback
-                .conversation
-                .as_ref()
-                .is_none_or(|conversation| Some(conversation) == self.selected.as_ref())
-        })
+        self.outbox.visible_send_feedback(self.selected.as_ref())
     }
 
     pub fn set_theme_override(&mut self, theme: Option<Theme>) {
@@ -4906,16 +4819,17 @@ impl App {
             return Action::None;
         }
         if key.code == Key::Char('r') && key.modifiers.control {
-            if self.pending_send_attempt.is_some() || !self.recovery_prompt_available() {
+            if self.outbox.pending_send_attempt().is_some() || !self.recovery_prompt_available() {
                 return Action::None;
             }
-            if let Some(recovery) = self.deferred_sends.front() {
+            if let Some(recovery) = self.outbox.deferred_front() {
+                let selected = self.selected.clone().map(DraftOwner::Conversation);
                 let refusal = if !self.draft.is_empty() {
                     Some("Clear the current draft before recovery.")
                 } else if recovery
                     .target
                     .as_ref()
-                    .is_some_and(|target| self.selected.as_ref() != Some(target))
+                    .is_some_and(|target| selected.as_ref() != Some(target))
                 {
                     Some("Return to the original conversation before recovering this message.")
                 } else {
@@ -4925,7 +4839,7 @@ impl App {
                     self.error = None;
                     self.notice = Some(message.into());
                 } else {
-                    let recovery = self.deferred_sends.pop_front().expect("checked recovery");
+                    let recovery = self.outbox.restore_deferred().expect("checked recovery");
                     self.restore_send_draft(recovery);
                 }
             }
@@ -4965,13 +4879,7 @@ impl App {
         // page failure is never silently replaced by an arriving snapshot before it
         // has been on screen.
         self.older_error = None;
-        if self
-            .send_feedback
-            .as_ref()
-            .is_some_and(|feedback| feedback.phase == SendPhase::Sent)
-        {
-            self.send_feedback = None;
-        }
+        self.outbox.dismiss_sent_feedback();
 
         // The context menu owns the keyboard while it is open.
         if self.context_menu.is_some() {
@@ -5347,18 +5255,21 @@ impl App {
                         CompositionIntent::SendMessage(body) => {
                             match (self.selected.clone(), body.is_empty()) {
                                 (Some(conversation), false) => {
-                                    let attempt = self.next_send_attempt;
-                                    self.next_send_attempt += 1;
+                                    let attempt = self.outbox.allocate_attempt();
                                     self.park_send_draft(
                                         DraftOwner::Conversation(conversation.clone()),
                                         body.clone(),
                                         attempt,
                                     );
                                     self.retire_active_draft();
-                                    self.recoverable_send = Some(RecoveryDraft {
+                                    let origin =
+                                        self.selected.clone().map(DraftOwner::Conversation);
+                                    self.outbox.arm_recovery(RecoveryDraft {
                                         attempt,
-                                        target: Some(conversation.clone()),
-                                        origin: self.selected.clone(),
+                                        target: Some(DraftOwner::Conversation(
+                                            conversation.clone(),
+                                        )),
+                                        origin,
                                         origin_focus: self.focus,
                                         address: None,
                                         body: body.clone(),
@@ -5377,18 +5288,18 @@ impl App {
                             if address.is_empty() || body.is_empty() {
                                 Action::None
                             } else {
-                                let attempt = self.next_send_attempt;
-                                self.next_send_attempt += 1;
+                                let attempt = self.outbox.allocate_attempt();
                                 self.park_send_draft(
                                     DraftOwner::NewChat(Some(address.clone())),
                                     body.clone(),
                                     attempt,
                                 );
                                 self.retire_active_draft();
-                                self.recoverable_send = Some(RecoveryDraft {
+                                let origin = self.selected.clone().map(DraftOwner::Conversation);
+                                self.outbox.arm_recovery(RecoveryDraft {
                                     attempt,
                                     target: None,
-                                    origin: self.selected.clone(),
+                                    origin,
                                     origin_focus: self.focus,
                                     address: Some(address.clone()),
                                     body: body.clone(),
@@ -10050,7 +9961,7 @@ mod tests {
         app.restore_send_draft(RecoveryDraft {
             attempt: 1,
             target: None,
-            origin: Some(new_id),
+            origin: Some(DraftOwner::Conversation(new_id)),
             origin_focus: Focus::Composer,
             address: None,
             body: "failed body".into(),

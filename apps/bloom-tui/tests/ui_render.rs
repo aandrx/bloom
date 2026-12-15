@@ -14,10 +14,7 @@ use bloom_ipc::{
 };
 use bloom_tui::startup::StartupState;
 use bloom_tui::{
-    app::{
-        message_text, Action, App, Focus, SendFeedback, SendPhase, Theme, OLDER_PAGE_LIMIT,
-        SEARCH_RESULT_LIMIT,
-    },
+    app::{message_text, Action, App, Focus, Theme, OLDER_PAGE_LIMIT, SEARCH_RESULT_LIMIT},
     daemon::{ConnectionState, HISTORY_LIMIT},
     ui,
 };
@@ -513,35 +510,22 @@ fn sync_feedback_is_visible_in_the_composer_footer() {
 
 #[test]
 fn send_feedback_is_visible_but_delivery_claims_stay_event_driven() {
-    let pending = App {
-        send_feedback: Some(SendFeedback {
-            conversation: None,
-            phase: SendPhase::Sending,
-        }),
-        ..Default::default()
-    };
+    let mut pending = App::default();
+    pending.outbox.begin_send(1, None);
     assert!(rendered(&pending).contains("Sending…"));
 
-    let accepted = App {
-        send_feedback: Some(SendFeedback {
-            conversation: None,
-            phase: SendPhase::Sent,
-        }),
-        ..Default::default()
-    };
+    let mut accepted = App::default();
+    accepted.outbox.set_sent_feedback(None);
     let screen = rendered(&accepted);
     assert!(screen.contains("New-chat message sent."));
     assert!(!screen.contains("delivered"));
 
     let chat = conversation("Alice", 2, 1);
-    let scoped = App {
+    let mut scoped = App {
         selected: Some(chat.id.clone()),
-        send_feedback: Some(SendFeedback {
-            conversation: Some(chat.id),
-            phase: SendPhase::Sent,
-        }),
         ..Default::default()
     };
+    scoped.outbox.set_sent_feedback(Some(chat.id));
     assert!(rendered(&scoped).contains("Message sent."));
 }
 

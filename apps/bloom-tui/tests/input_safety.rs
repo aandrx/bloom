@@ -22,7 +22,7 @@ fn paste_preserves_body_text_and_sanitizes_controls() {
     app.paste(" /new\r\n\nend\x1b\t");
     assert_eq!(app.draft, " /new\n\nend    ");
     assert!(app.pasted_body);
-    assert!(app.pending_send_attempt.is_none());
+    assert!(app.outbox.pending_send_attempt().is_none());
     assert!(
         matches!(enter(&mut app), Action::SendMessage { body, .. } if body == " /new\n\nend    ")
     );
@@ -67,7 +67,7 @@ fn newline_keys_are_edits_not_submission_or_popup_activation() {
         };
         assert_eq!(app.handle_key(key), Action::None);
         assert_eq!(app.draft, "first\n");
-        assert!(app.pending_send_attempt.is_none());
+        assert!(app.outbox.pending_send_attempt().is_none());
         app.paste("second");
         assert!(matches!(enter(&mut app), Action::SendMessage {body,..} if body=="first\nsecond"));
         let mut recipient = App {
@@ -150,7 +150,7 @@ fn startup_loading_consumes_all_input_and_preserves_the_draft() {
     assert_eq!(enter(&mut app), Action::None);
     assert_eq!(app.draft, "hello");
     assert_eq!(app.draft_cursor, 5);
-    assert!(app.pending_send_attempt.is_none());
+    assert!(app.outbox.pending_send_attempt().is_none());
     assert!(app.pending_attachment_send.is_none());
 
     app.paste(" world");
@@ -337,7 +337,7 @@ fn read_only_stays_sticky_when_a_newer_ready_arrives() {
     let before = app.draft.clone();
     assert_eq!(enter(&mut app), Action::None);
     assert_eq!(app.draft, before);
-    assert!(app.pending_send_attempt.is_none());
+    assert!(app.outbox.pending_send_attempt().is_none());
     assert!(app.pending_attachment_send.is_none());
 
     app.draft = "/new".into();
@@ -388,12 +388,12 @@ fn manual_sync_closes_all_three_outbound_intents_without_mutating_them() {
     };
     assert_eq!(enter(&mut app), Action::None);
     assert_eq!(app.draft, "hello");
-    assert!(app.pending_send_attempt.is_none());
+    assert!(app.outbox.pending_send_attempt().is_none());
 
     app.draft = "/new".into();
     assert_eq!(enter(&mut app), Action::None);
     assert!(!app.new_conversation);
-    assert!(app.pending_send_attempt.is_none());
+    assert!(app.outbox.pending_send_attempt().is_none());
 
     app.draft = "/attach /tmp/report.txt".into();
     assert_eq!(enter(&mut app), Action::None);
@@ -451,7 +451,7 @@ fn scoped_conflict_opens_normally_and_blocks_only_that_chat() {
     assert_eq!(enter(&mut app), Action::None);
     assert_eq!(app.draft, "keep me");
     assert_eq!(app.draft_cursor, 7);
-    assert!(app.pending_send_attempt.is_none());
+    assert!(app.outbox.pending_send_attempt().is_none());
     assert!(app
         .notice
         .as_deref()

@@ -4756,11 +4756,11 @@ fn composer_feedback(app: &App, palette: &Palette, back: usize) -> Option<(Strin
         ));
     }
     if let Some(message) = app.error.as_deref() {
-        let message = if app.deferred_sends.is_empty() {
+        let message = if app.outbox.deferred_sends().is_empty() {
             message.to_owned()
         } else if app
-            .deferred_sends
-            .front()
+            .outbox
+            .deferred_front()
             .is_some_and(|draft| draft.uncertain)
         {
             "Outcome uncertain; verify before retry. Ctrl+R: saved draft.".into()
@@ -4780,23 +4780,26 @@ fn composer_feedback(app: &App, palette: &Palette, back: usize) -> Option<(Strin
             }
             crate::app::SendPhase::Sent => ("Message sent.", palette.green),
         };
-        let message = if app.deferred_sends.is_empty() {
+        let message = if app.outbox.deferred_sends().is_empty() {
             message.to_owned()
-        } else if app.pending_send_attempt.is_some() {
-            format!("{message} {} saved draft(s).", app.deferred_sends.len())
+        } else if app.outbox.pending_send_attempt().is_some() {
+            format!(
+                "{message} {} saved draft(s).",
+                app.outbox.deferred_sends().len()
+            )
         } else {
             format!(
                 "{message} Ctrl+R: {} saved draft(s).",
-                app.deferred_sends.len()
+                app.outbox.deferred_sends().len()
             )
         };
         return Some((message, color));
     }
-    if !app.deferred_sends.is_empty() {
+    if !app.outbox.deferred_sends().is_empty() {
         return Some((
             format!(
                 "Ctrl+R: recover {} saved draft(s).",
-                app.deferred_sends.len()
+                app.outbox.deferred_sends().len()
             ),
             palette.yellow,
         ));

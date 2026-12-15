@@ -902,7 +902,7 @@ fn stale_send_results_cannot_retire_a_new_pending_attempt() {
     app.draft = "second".into();
     let (second, second_target) = submit_pending(&mut app);
     app.finish_send(first, target, Err("late stale error".into()));
-    assert_eq!(app.pending_send_attempt, Some(second));
+    assert_eq!(app.outbox.pending_send_attempt(), Some(second));
     assert!(app.error.is_none());
     app.finish_send(second, second_target, Err("rejected".into()));
     assert_eq!(app.draft, "second");
@@ -929,14 +929,14 @@ fn uncertain_failures_keep_warning_during_auto_and_explicit_recovery() {
         assert!(!app.error.as_deref().unwrap().contains("not sent"));
         if deferred {
             assert_eq!(app.draft, "newer text");
-            assert!(app.deferred_sends.front().unwrap().uncertain);
+            assert!(app.outbox.deferred_front().unwrap().uncertain);
             app.draft.clear();
             app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
             assert!(app.notice.as_deref().unwrap().contains("uncertain"));
         }
         assert_eq!(app.draft, "uncertain body");
         assert!(
-            app.pending_send_attempt.is_none(),
+            app.outbox.pending_send_attempt().is_none(),
             "Recovery never automatically sends"
         );
     }
@@ -954,7 +954,7 @@ fn failed_send_in_another_popup_waits_for_safe_explicit_recovery() {
     app.finish_send(attempt, target, Err("rejected".into()));
     app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
     assert!(app.draft.is_empty());
-    assert_eq!(app.deferred_sends.len(), 1);
+    assert_eq!(app.outbox.deferred_sends().len(), 1);
     app.settings_open = false;
     app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
     assert_eq!(app.draft, "body");
@@ -1019,7 +1019,7 @@ fn new_chat_completion_does_not_steal_changed_context_or_match_unrelated_message
         app.draft = "first".into();
         let (attempt, target) = submit_pending(&mut app);
         app.finish_send_receipt(attempt + 100, target.clone(), Ok(sent.id().clone()));
-        assert_eq!(app.pending_send_attempt, Some(attempt));
+        assert_eq!(app.outbox.pending_send_attempt(), Some(attempt));
         app.apply_event(EventKind::Message {
             conversation_id: carol.id.clone(),
             message: message(&carol, "unrelated"),
@@ -1096,7 +1096,7 @@ fn failed_send_recovers_draft_and_success_retires_it() {
     };
     app.begin_send(attempt, target.clone());
     app.finish_send(attempt, target, Ok(()));
-    assert!(app.recoverable_send.is_none());
+    assert!(app.outbox.recoverable_send().is_none());
 }
 
 #[test]
@@ -1132,7 +1132,10 @@ fn pending_send_parks_one_durable_copy_and_failure_clears_it() {
     );
 
     app.finish_send(attempt, Some(conversation), Err("rejected".into()));
-    assert!(app.parked_send.is_none(), "failure clears the parked copy");
+    assert!(
+        app.outbox.parked_send().is_none(),
+        "failure clears the parked copy"
+    );
     assert_eq!(app.draft, "parked body", "recovery keeps the text editable");
     assert_eq!(
         app.desired_drafts()
@@ -1191,7 +1194,7 @@ fn recipient_step_does_not_create_recoverable_send() {
         ..Default::default()
     };
     assert_eq!(app.handle_key(key(KeyCode::Enter)), Action::None);
-    assert!(app.recoverable_send.is_none());
+    assert!(app.outbox.recoverable_send().is_none());
 }
 
 #[test]
@@ -1211,7 +1214,7 @@ fn send_feedback_is_contextual_and_never_claims_delivery() {
     app.selected = target;
     assert_eq!(app.visible_send_feedback().unwrap().phase, SendPhase::Sent);
     app.handle_key(key(KeyCode::Char('j')));
-    assert!(app.send_feedback.is_none());
+    assert!(app.outbox.send_feedback().is_none());
 
     app.begin_send(2, None);
     app.finish_send(2, None, Err("transport unavailable".into()));
@@ -1220,7 +1223,7 @@ fn send_feedback_is_contextual_and_never_claims_delivery() {
         .as_deref()
         .unwrap()
         .contains("transport unavailable"));
-    assert!(app.send_feedback.is_none());
+    assert!(app.outbox.send_feedback().is_none());
 }
 
 #[test]

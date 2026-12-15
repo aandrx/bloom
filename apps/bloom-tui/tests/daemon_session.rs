@@ -1822,7 +1822,7 @@ mod durable_drafts {
         assert_eq!(daemon.draft(&key).expect("parked stored").body, "send body");
 
         app.finish_send(attempt, Some(target), Ok(()));
-        assert!(app.parked_send.is_none());
+        assert!(app.outbox.parked_send().is_none());
         coordinator.observe(
             app.current_persistable_owner(),
             app.desired_drafts(),
@@ -1874,7 +1874,7 @@ mod durable_drafts {
         assert!(daemon.draft(&key).is_some());
 
         app.finish_send(attempt, Some(target), Err("rejected".into()));
-        assert!(app.parked_send.is_none());
+        assert!(app.outbox.parked_send().is_none());
         assert_eq!(app.draft, "failed send body");
         assert!(app.desired_drafts().contains_key(&key));
         assert_eq!(
