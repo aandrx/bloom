@@ -46,7 +46,7 @@ The TUI does not open the database, engine or credentials. The engine library st
 - `bloom-core`: retained legacy foundation; current TUI uses Bloom IPC, not Matrix.
 - `spike/matrix`: excluded synthetic research proof, not product architecture.
 
-There is no implemented GPUI client, Mac bridge or distributed independent direct adapter in this layout. Historical proposals must not be mistaken for existing crates.
+An opt-in, unsupported GPUI skeleton lives in the separate `apps/bloom-gpui` Cargo workspace (not a root workspace member), built on the shared `bloom-client` core and launched with explicit `--socket` or `bloom --gui`; step 3 validation is not passed. There is no Mac bridge or distributed independent direct adapter in this layout. Historical proposals must not be mistaken for existing crates.
 
 ## Identity and sends
 
@@ -95,7 +95,7 @@ Automatic engine-generation recovery is implemented after a successfully started
 
 ## Future surfaces and transports
 
-GPUI is deferred until messaging reliability gates pass. It should be another daemon client, with shared domain/client concepts extracted deliberately rather than copying ratatui-specific App state unchanged. Mac relay and independent transport remain separate proposals. [IDS validation gate](ids-validation-gate.md) defines what would unlock independent registration; installed-engine success does not unlock it.
+The GPUI skeleton is another daemon client and uses the extracted renderer-neutral core/outbox rather than copying ratatui-specific App state. It remains unsupported pending step 3 validation ([GPUI validation](gpui-validation.md)). Mac relay and independent transport remain separate proposals. [IDS validation gate](ids-validation-gate.md) defines what would unlock independent registration; installed-engine success does not unlock it.
 
 ## Verification
 

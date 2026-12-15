@@ -1,0 +1,191 @@
+# GPUI step 3 validation
+
+**Status: started, not passed. The GPUI client is not yet a supported client.**
+This record covers the step 3 gates from [client-core-plan.md](client-core-plan.md):
+presented-frame timing, manual IME and selection validation, accessibility,
+comparison against `design/previews/gpui-*.png`, and packaging review.
+
+Evidence came from the `apps/bloom-gpui` workspace on 2026-12-15 under the
+pinned Rust 1.97.1 toolchain and a live niri Wayland session (eDP-1,
+scale 1.2). The app was run only against `scripts/stateful-fake-daemon.py` on
+an isolated temporary socket and a clearly synthetic store in `/var/tmp`; no
+live daemon, engine, account, registration or credentials were used. Captures
+and build artifacts remain private and uncommitted. The window was run directly
+with an explicit `--socket`; the `bloom` launcher was not executed against a
+real daemon.
+
+## Result summary
+
+| Gate | Result | Boundary |
+| --- | --- | --- |
+| Presented-frame timing | Blocked | GPUI 0.2.2 exposes no presented-frame callback or compositor presentation timestamp. |
+| Manual IME and selection validation | Not validated | No input method service or input-injection tool is available in this session; code paths exist but manual platform validation did not happen. |
+| Accessibility | Blocked | GPUI 0.2.2 has no accessibility/AT-SPI implementation or API; the running app did not appear in the AT-SPI registry. |
+| Comparison against `design/previews/gpui-*.png` | Performed, gaps found | The working client is a functional shell, not a visual/state match for the previews. |
+| Packaging review | Performed, gaps found | The separate GPUI workspace is absent from installation, wrapper, CI, doctor and third-party notice paths. |
+
+## Actual capture and preview comparison
+
+The synthetic capture used five clearly synthetic conversations and four
+messages in the selected "Weekend crew" thread. Two screenshots were taken with
+niri's window screenshot action and reviewed without committing them:
+
+- narrow/tiled window, logical 785x954, image 942x1145, sha256
+  `86a4b659e41df1d4b1a0a3e8a6761475cc4a1eab0dd56ce937d12c7518cb4849`
+- wide/maximized window, logical 1580x954, image 1896x1145, sha256
+  `9660e97552ff2e91a532e7654d2be9eaaa87d422e1621eb56e1bcd30c3684947`
+
+The wide capture shows the conversation list, selected transcript, right-hand
+details pane, header status line and composer with `Ready to send` and footer
+hints. The narrow capture keeps the sidebar and transcript side by side in the
+narrow layout.
+
+Compared with the previews:
+
+- **Desktop home** (`gpui-home-preview.png`, `gpui-preview.png`): not
+  implemented. The app opens a conversation transcript directly; there is no
+  quiet home scene, large search field, search-first copy or background
+  artwork.
+- **Desktop search** (`gpui-search-preview.png`, `gpui-empty-search-preview.png`):
+  not implemented in the GPUI client. There is no search field, result list or
+  empty-result state.
+- **Custom background** (`gpui-custom-background-preview.png`): not
+  implemented. There is no background image layer or background control.
+- **Desktop thread** (`gpui-thread-preview.png`): both show a conversation rail,
+  header, transcript and composer, but the layouts differ substantially. The
+  actual app adds a right-hand details pane at wide widths that the preview does
+  not show; its sidebar is a flat list without avatars, folder groups, counts,
+  collapse controls, search or home/new-chat controls; the transcript is
+  full-width with fixed 176 px rows, large vertical gaps and bubbles on both
+  sides, rather than a centered narrow column with compact spacing, plain
+  incoming messages and rounded outgoing bubbles; its header shows a connection
+  and readiness status line rather than the participant count; its composer is
+  a full-width bar with a text `Send` button, status lines and footer hints
+  rather than the preview's floating centered field with icon buttons. The
+  preview's background landscape, palette, typography and spacing are not
+  reproduced.
+- **Mobile** (`gpui-mobile-preview.png`, `gpui-mobile-thread-preview.png`): not
+  implemented. The narrow layout keeps a left sidebar and transcript columns
+  and does not stack a horizontal conversation rail above the thread or
+  collapse folder groups.
+- **Theme states**: the app has a dark/light toggle and palette; the previews
+  show only the illustrated dark state, and there is no high-contrast or
+  monochrome mode matching the TUI's colour-independent cues.
+
+The comparison is therefore useful as a gap record, not as a visual parity
+sign-off. The previews are illustrative and were not treated as pixel-exact
+goldens; the structural differences above are visible without pixel diffing.
+
+## Presented-frame timing
+
+GPUI 0.2.2 does not expose a presented-frame callback or a compositor
+presentation timestamp that an application can record:
+
+- The platform trait has `on_request_frame` and a default no-op
+  `completed_frame` (`gpui-0.2.2/src/platform.rs` lines 490 and 501). The public
+  `Window::on_next_frame` callbacks run inside the `on_request_frame` closure
+  before `window.draw`, `window.present` and `window.complete_frame`
+  (`gpui-0.2.2/src/window.rs` around lines 1018 to 1065), so they are not
+  after-present callbacks.
+- On Wayland, `completed_frame` only commits the surface
+  (`gpui-0.2.2/src/platform/linux/wayland/window.rs` around lines 1020 to 1028).
+  The `wl_callback` `Done` handler discards the event fields and calls
+  `window.frame()` to drive the next frame
+  (`gpui-0.2.2/src/platform/linux/wayland/client.rs` around lines 954 to 973).
+  No `wp_presentation` feedback or presentation timestamp is used.
+- The X11 backend does not implement `completed_frame`; the trait default is a
+  no-op. `require_presentation` is only an X11 expose-driven render request.
+
+An app-level measurement would therefore measure callback pacing or CPU work,
+not when the compositor presented the frame. True presented-frame timing is
+blocked pending a GPUI API change, an upstream patch, or external
+instrumentation that can correlate presentation feedback with the window
+surface. No frame-budget claim is made.
+
+## Manual IME and selection validation
+
+`apps/bloom-gpui/src/main.rs` contains the composer editor state and
+`EntityInputHandler` implementation, including UTF-16 range conversion, marked
+text, selection, mouse placement and the editing key bindings restored in the
+last review. That is code-level coverage only.
+
+This session had no input method environment: no `ibus`, `fcitx` or `fcitx5`
+binary or process, no `IM_MODULE`/`XMODIFIERS` settings, no
+`ydotool`/`dotool`/`wtype`/`xdotool`, and `/dev/uinput` is root-only with no
+passwordless sudo. Manual IME composition, marked-text commits/cancellation
+and interactive selection behaviour were therefore not exercised. A human
+Wayland session with a configured input method and keyboard/mouse input is
+required before this gate can pass; synthetic tests would not establish
+platform IME behaviour.
+
+## Accessibility
+
+GPUI 0.2.2 has no accessibility implementation to bind to:
+
+- Neither `gpui-0.2.2/Cargo.toml` nor the crate source uses `accesskit`,
+  `atspi`, `org.a11y`, accessible roles, accessible labels or an accessibility
+  tree API. The only matches are unrelated prose comments. The `PlatformWindow`
+  trait has no accessibility hooks.
+- The AT-SPI session bus was active (`org.a11y.Bus` at
+  `unix:path=/run/user/1000/at-spi/bus_0`). While the GPUI app ran with the
+  synthetic fixture, `org.a11y.atspi.Registry` listed the same nine pre-existing
+  application children as the baseline; no Bloom application appeared.
+
+The GPUI client exposes no screen-reader semantics, roles, names, states or
+actions. This gate is blocked on upstream toolkit support (or a different
+toolkit); local application code cannot make the current GPUI 0.2.2 window
+accessible.
+
+## Packaging review
+
+The GPUI track builds in its own workspace and is not yet part of any
+installation or release path:
+
+- **Install shape**: `apps/bloom-gpui` has its own `[workspace]` table and
+  `Cargo.lock`, with path dependencies into the root workspace and pinned
+  `gpui = "=0.2.2"` and `libc = "=0.2.186"`. Root `cargo install` does not
+  build or install `bloom-gpui`. `bloom --gui` discovers a sibling or PATH
+  `bloom-gpui` binary (`apps/bloom-tui/src/launcher.rs` around lines 142 to
+  218), so an installation must place that fourth binary beside the existing
+  three. `bloom --doctor` only checks `bloom-tui` and `bloomd`
+  (`apps/bloom-tui/src/launcher.rs` around line 1187).
+- **Checkout wrapper**: `scripts/bloom` accepts only `--release`, `--debug` and
+  `--demo`, builds only `bloomd` and `bloom-tui`, and executes `bloom` with no
+  arguments. There is no `./scripts/bloom --gui` path.
+- **CI**: `.github/workflows/check.yml` runs the root workspace tests, TUI PTY
+  suites, formatting and Clippy, plus Dart checks. It does not check, test,
+  lint, format or build `apps/bloom-gpui`. The GPUI workspace can regress
+  without CI noticing.
+- **Third-party notices**: `scripts/generate-third-party-notices` reads
+  `cargo metadata` for the root workspace only. `apps/bloom-gpui/Cargo.lock`
+  contains 716 package entries, including GPUI, Blade, cosmic-text, image and
+  video decoding dependencies, none of which are in the current notice
+  manifest. Packaging GPUI requires extending the notice generator and the
+  licensing review; the GPUI dependency itself declares Apache-2.0.
+- **Build and runtime shape**: the debug binary is 83,355,600 bytes; a release
+  build succeeded on this machine (26,608,040 bytes, not stripped) and links
+  dynamically against libxcb, libxkbcommon, libxkbcommon-x11, libXau, libXdmcp
+  and libxcb-xkb. Building needs X11/Wayland development headers. The staging
+  layout and documentation still describe only `bloom`, `bloom-tui` and
+  `bloomd`. GPUI 0.2.2 is pre-1.0 and Linux-focused; no platform matrix,
+  desktop entry, notification integration or distribution approval exists.
+
+## Exit condition for calling the GPUI client supported
+
+The current client does not meet the step 3 gate. Before claiming support,
+resolve or explicitly accept each blocker:
+
+1. Choose an approach for presented-frame timing (upstream API, patch, or
+   external instrumentation) and record real measurements under focus/visibility
+   changes.
+2. Run manual IME, marked-text and selection validation in a configured
+   desktop session and record the result.
+3. Resolve accessibility through upstream GPUI support or a toolkit decision;
+   do not call the client accessible until the platform tree exposes it.
+4. Implement and review the preview layout/states (home/search/background,
+   folder sidebar and avatars, thread geometry, mobile layout) or revise the
+   accepted design scope.
+5. Add GPUI packaging, CI, notice generation and doctor/install coverage, and
+   review the resulting dependency/licensing bundle.
+
+The terminal client remains the supported client while these remain open.

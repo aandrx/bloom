@@ -1,6 +1,6 @@
 # Client core extraction (GPUI step 1)
 
-**Status: step 1 A-C and step 2 D-G have landed; step 3 is next. All TUI synthetic and actual-PTY gates and the GPUI workspace gates pass on the current tree.** This is step 1 of the windowed-client route in
+**Status: step 1 A-C and step 2 D-G have landed; step 3 validation has started and is not passed. The GPUI client is not yet supported; TUI synthetic and actual-PTY gates and the GPUI workspace gates pass on the current tree.** This is step 1 of the windowed-client route in
 [gpui-surface.md](gpui-surface.md). The sections below are written as issues,
 ready to post to the tracker; GitHub access was unavailable from the session
 that wrote them.
@@ -221,7 +221,28 @@ reading, 26 launcher).
 ## Step 3 (before calling the GPUI client supported)
 
 Presented-frame timing, manual IME and selection validation, accessibility,
-comparison against `design/previews/gpui-*.png`, and packaging review.
+comparison against `design/previews/gpui-*.png`, and packaging review. See
+[the step 3 validation record](gpui-validation.md) for evidence and blockers.
+
+- [ ] Presented-frame timing: blocked by GPUI 0.2.2 lacking a presented-frame
+      callback or compositor presentation timestamp; only frame pacing and
+      pre-present callbacks exist.
+- [ ] Manual IME and selection validation: not run; this session has no input
+      method service or input-injection tool. Composer code and synthetic tests
+      exist, but platform behaviour is unverified.
+- [ ] Accessibility: blocked because GPUI 0.2.2 has no accessibility/AT-SPI API
+      or semantics, and the running app did not appear in the AT-SPI registry.
+- [ ] Comparison against `design/previews/gpui-*.png`: performed with synthetic
+      captures; the current client is a functional shell, not a visual/state
+      match (missing home/search/background/mobile states and folder/avatar
+      sidebar geometry; wide thread adds an unshown details pane).
+- [ ] Packaging review: performed; GPUI is absent from root install, the
+      `scripts/bloom` wrapper, CI, `bloom --doctor`, staging and the
+      third-party notice bundle. A release build succeeds but needs packaging
+      and notice work. No packaging changes were implemented in this unit.
+
+The step 3 gates are not accepted yet; keep the TUI supported and do not call
+the GPUI client supported.
 
 ## Orchestrator runbook
 
