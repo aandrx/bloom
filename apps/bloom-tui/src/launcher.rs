@@ -136,6 +136,108 @@ pub fn run_app(bloomd: Option<&Path>, tui: &Path, socket: &Path, log: &Path) -> 
     run_tui(tui, socket, started_daemon.as_mut())
 }
 
+/// Run the opt-in GUI app: ensure a daemon, run `bloom-gpui`, and clean up
+/// only our own daemon. The GUI receives the socket explicitly via `--socket`;
+/// the terminal modes are left untouched.
+pub fn run_gui() -> ExitCode {
+    install_termination_handlers();
+    let socket = socket_path();
+    let bloomd = find_binary("bloomd");
+    let Some(gui) = find_binary("bloom-gpui") else {
+        eprintln!("bloom: could not find bloom-gpui next to bloom or on PATH");
+        return ExitCode::from(1);
+    };
+    let mut started_daemon = match ensure_daemon(bloomd.as_deref(), &socket, &daemon_log_path()) {
+        Ok(child) => child,
+        Err(message) => {
+            eprintln!("bloom: {message}");
+            return ExitCode::from(if termination_signal() != 0 {
+                128 + termination_signal() as u8
+            } else {
+                1
+            });
+        }
+    };
+    if termination_signal() != 0 {
+        if let Some(child) = started_daemon.as_mut() {
+            stop_daemon(child);
+        }
+        return ExitCode::from(128 + termination_signal() as u8);
+    }
+    run_gui_process(&gui, &socket, started_daemon.as_mut())
+}
+
+/// The testable GUI core: `None` for the GUI executable reports the missing
+/// companion before any daemon is started or any TUI is run. It never installs
+/// process signal handlers.
+pub fn run_gui_app(
+    bloomd: Option<&Path>,
+    gui: Option<&Path>,
+    socket: &Path,
+    log: &Path,
+) -> ExitCode {
+    let Some(gui) = gui else {
+        eprintln!("bloom: could not find bloom-gpui next to bloom or on PATH");
+        return ExitCode::from(1);
+    };
+    let mut started_daemon = match ensure_daemon(bloomd, socket, log) {
+        Ok(child) => child,
+        Err(message) => {
+            eprintln!("bloom: {message}");
+            return ExitCode::from(1);
+        }
+    };
+    run_gui_process(gui, socket, started_daemon.as_mut())
+}
+
+/// Run the GUI client to completion, then stop the daemon only if we started it.
+fn run_gui_process(gui: &Path, socket: &Path, daemon: Option<&mut Child>) -> ExitCode {
+    let mut gui_child = match Command::new(gui)
+        .arg("--socket")
+        .arg(socket)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            if let Some(child) = daemon {
+                stop_daemon(child);
+            }
+            eprintln!("bloom: could not run the GUI: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let status = loop {
+        if termination_signal() != 0 {
+            terminate_tui(&mut gui_child);
+            if let Some(child) = daemon {
+                stop_daemon(child);
+            }
+            return ExitCode::from(128 + termination_signal() as u8);
+        }
+        match gui_child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => std::thread::sleep(POLL),
+            Err(error) => {
+                stop_child(&mut gui_child, TUI_STOP_TIMEOUT);
+                break Err(error);
+            }
+        }
+    };
+    if let Some(child) = daemon {
+        stop_daemon(child);
+    }
+    match status {
+        Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
+        Err(error) => {
+            eprintln!("bloom: could not run the GUI: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 /// Version of the synthetic-only session marker written by the launcher.
 pub const DEMO_SESSION_VERSION: u32 = 1;
 /// Marker kind, so a stray JSON file cannot pass as a demo session.

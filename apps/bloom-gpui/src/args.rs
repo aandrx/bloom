@@ -1,7 +1,7 @@
 //! Explicit command-line socket selection.
 //!
-//! The GPUI skeleton never falls back to a default socket path or environment
-//! discovery. The caller must name the socket it wants to read from.
+//! The GPUI client never falls back to a default socket path or environment
+//! discovery. The caller must name the socket it wants to talk to.
 
 use std::path::PathBuf;
 
@@ -12,14 +12,15 @@ pub enum Launch {
 }
 
 pub fn usage() -> &'static str {
-    "Bloom GPUI (read-only)\n\
+    "Bloom GPUI\n\
      Usage: bloom-gpui --socket PATH\n\
      \n\
      --socket PATH  Connect to the daemon socket at PATH (required; no default).\n\
      --help         Show this message.\n\
      \n\
-     This client shows the conversation list and selected transcript read-only.\n\
-     It never sends, saves drafts, or connects to a default daemon socket."
+     This client shows the conversation list and selected transcript and can send\n\
+     text messages to an existing conversation through the shared outbox. It\n\
+     never saves daemon drafts or connects to a default daemon socket."
 }
 
 pub fn parse_args<I>(args: I) -> Result<Launch, String>

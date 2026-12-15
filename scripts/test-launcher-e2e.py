@@ -205,6 +205,184 @@ while True:
         self.assertFalse((self.root / 'daemon.pid').exists())
 
 
+class GuiLauncherFlow(unittest.TestCase):
+    """The installed launcher's --gui path, with stub daemon and GPUI children."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='bloom-gui-launcher-')
+        self.root = Path(self.temp.name)
+        self.root.chmod(0o700)
+        shutil.copy2(BINARY, self.root / 'bloom')
+        self.env = dict(os.environ, HOME=str(self.root),
+                        XDG_STATE_HOME=str(self.root / 'state'),
+                        BLOOM_SOCKET_PATH=str(self.root / 'daemon.sock'))
+        self.children = []
+        self.stub('bloom-tui', "from pathlib import Path\nPath('tui.started').write_text('yes')")
+
+    def tearDown(self):
+        for child in self.children:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+            if child.stdout:
+                child.stdout.close()
+            if child.stderr:
+                child.stderr.close()
+        for name in ['daemon.pid', 'gui.pid']:
+            path = self.root / name
+            if path.exists():
+                try:
+                    pid = int(path.read_text())
+                    command = Path(f'/proc/{pid}/cmdline').read_bytes()
+                    if str(self.root).encode() in command:
+                        os.kill(pid, signal.SIGKILL)
+                except (ProcessLookupError, FileNotFoundError):
+                    pass
+        self.temp.cleanup()
+
+    def stub(self, name, code):
+        path = self.root / name
+        path.write_text('#!/usr/bin/env python3\nimport os\n' + code + '\n')
+        path.chmod(0o700)
+
+    def daemon(self):
+        self.stub('bloomd', '''import signal, socket
+from pathlib import Path
+def stop(signum, frame):
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+Path('daemon.pid').write_text(str(os.getpid()))
+server = socket.socket(socket.AF_UNIX)
+server.bind(os.environ['BLOOM_SOCKET_PATH'])
+server.listen(8)
+while True:
+    client, _ = server.accept()
+    client.close()
+''')
+
+    def gui(self, code=0):
+        self.stub('bloom-gpui', f'''import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+socket_path = args[args.index('--socket') + 1] if '--socket' in args else None
+Path('gui.json').write_text(json.dumps({{
+    'argv': args,
+    'socket_exists': bool(socket_path and Path(socket_path).exists()),
+    'socket_env': os.environ.get('BLOOM_SOCKET_PATH'),
+}}))
+raise SystemExit({code})
+''')
+
+    def launch(self, *arguments):
+        child = subprocess.Popen([str(self.root / 'bloom'), *arguments],
+                                 cwd=self.root, env=self.env,
+                                 stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE)
+        self.children.append(child)
+        return child
+
+    def run_launcher(self, *arguments):
+        return subprocess.run(
+            [str(self.root / 'bloom'), *arguments],
+            cwd=self.root,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    def wait_file(self, name, timeout=5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            path = self.root / name
+            if path.exists() and path.stat().st_size:
+                return path
+            time.sleep(.02)
+        self.fail(f'{name} was not created')
+
+    def assert_gone(self, name):
+        pid = int((self.root / name).read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_usage_documents_gui_and_rejects_extra_arguments(self):
+        result = self.run_launcher('--help')
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('--gui', result.stdout)
+        result = self.run_launcher('--gui', 'extra')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('takes no other arguments', result.stderr)
+
+    def test_gui_starts_owned_daemon_and_passes_explicit_socket(self):
+        self.daemon()
+        self.gui()
+        result = self.run_launcher('--gui')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        gui = json.loads((self.root / 'gui.json').read_text())
+        self.assertEqual(gui['argv'], ['--socket', self.env['BLOOM_SOCKET_PATH']])
+        self.assertTrue(gui['socket_exists'], 'the daemon listens before the GUI starts')
+        self.assertFalse((self.root / 'tui.started').exists(),
+                         '--gui must not fall back to the TUI')
+        self.assert_gone('daemon.pid')
+
+    def test_gui_reuses_existing_listener_without_starting_a_daemon(self):
+        self.daemon()
+        self.gui()
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(self.env['BLOOM_SOCKET_PATH'])
+        listener.listen(8)
+        result = self.run_launcher('--gui')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        gui = json.loads((self.root / 'gui.json').read_text())
+        self.assertEqual(gui['argv'], ['--socket', self.env['BLOOM_SOCKET_PATH']])
+        self.assertFalse((self.root / 'daemon.pid').exists(),
+                         'reusing a daemon must not start another')
+        self.assertFalse((self.root / 'tui.started').exists())
+        connection = socket.socket(socket.AF_UNIX)
+        self.addCleanup(connection.close)
+        connection.connect(self.env['BLOOM_SOCKET_PATH'])
+
+    def test_gui_missing_binary_fails_without_starting_daemon_or_tui(self):
+        self.daemon()
+        # Keep python3 for a daemon that must not start, but no bloom-gpui.
+        python_bin = shutil.which('python3')
+        self.assertIsNotNone(python_bin)
+        self.env['PATH'] = str(Path(python_bin).parent)
+        result = self.run_launcher('--gui')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('could not find bloom-gpui', result.stderr)
+        self.assertFalse((self.root / 'daemon.pid').exists(),
+                         'a missing GUI must not start a daemon')
+        self.assertFalse((self.root / 'tui.started').exists(),
+                         'a missing GUI must not run the TUI')
+
+    def test_gui_exit_status_is_returned_and_owned_daemon_stops(self):
+        self.daemon()
+        self.gui(code=7)
+        result = self.run_launcher('--gui')
+        self.assertEqual(result.returncode, 7)
+        self.assert_gone('daemon.pid')
+        self.assertFalse((self.root / 'tui.started').exists())
+
+    def test_termination_with_active_gui_forwards_signal_and_reaps_children(self):
+        self.daemon()
+        self.stub('bloom-gpui', '''import time
+from pathlib import Path
+Path('gui.pid').write_text(str(os.getpid()))
+time.sleep(60)
+''')
+        child = self.launch('--gui')
+        self.wait_file('gui.pid')
+        child.send_signal(signal.SIGTERM)
+        self.assertEqual(child.wait(timeout=5), 143)
+        self.assert_gone('daemon.pid')
+        self.assert_gone('gui.pid')
+        self.assertFalse((self.root / 'tui.started').exists())
+
+
 class DemoLauncherFlow(unittest.TestCase):
     """The installed launcher's --demo path, with stub daemon and TUI children."""
 

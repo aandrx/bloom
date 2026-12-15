@@ -44,6 +44,7 @@ pub struct ClientModel {
     pub loading: bool,
     pub error: Option<String>,
     latest_revision: u64,
+    conversation_meta: HashMap<ConversationId, Conversation>,
 }
 
 impl Default for ClientModel {
@@ -57,6 +58,7 @@ impl Default for ClientModel {
             loading: true,
             error: None,
             latest_revision: 0,
+            conversation_meta: HashMap::new(),
         }
     }
 }
@@ -76,6 +78,11 @@ impl ClientModel {
             .visible
             .as_ref()
             .and_then(|id| snapshot.conversations.iter().find(|item| &item.id == id));
+        self.conversation_meta = snapshot
+            .conversations
+            .iter()
+            .map(|conversation| (conversation.id.clone(), conversation.clone()))
+            .collect();
         self.conversations = snapshot
             .conversations
             .iter()
@@ -100,12 +107,49 @@ impl ClientModel {
                 true
             }
             crate::bridge::BridgeUpdate::Snapshot(snapshot) => self.apply_snapshot(snapshot),
+            crate::bridge::BridgeUpdate::Message {
+                conversation_id,
+                message,
+            } => self.apply_message(conversation_id, message),
+            crate::bridge::BridgeUpdate::Readiness(_)
+            | crate::bridge::BridgeUpdate::Session(_)
+            | crate::bridge::BridgeUpdate::SendFinished { .. } => false,
             crate::bridge::BridgeUpdate::Failed(message) => {
                 self.error = Some(message);
                 self.loading = false;
                 true
             }
         }
+    }
+
+    /// Apply a live daemon message for the visible conversation. Other chats'
+    /// messages are ignored here; selecting them performs a fresh snapshot read.
+    pub fn apply_message(&mut self, conversation_id: ConversationId, message: Message) -> bool {
+        if self.selected.as_ref() != Some(&conversation_id) {
+            return false;
+        }
+        let item = message_item(&message, self.conversation_meta.get(&conversation_id));
+        if let Some(existing) = self
+            .transcript
+            .iter_mut()
+            .find(|existing| existing.id == item.id)
+        {
+            *existing = item;
+        } else {
+            self.transcript.push(item);
+        }
+        if let Some(conversation) = self
+            .conversations
+            .iter_mut()
+            .find(|conversation| conversation.id == conversation_id)
+        {
+            let preview = message_preview(&message);
+            if !preview.is_empty() {
+                conversation.preview = preview;
+            }
+            conversation.time = time_label(Some(message.created_at));
+        }
+        true
     }
 
     /// Mark a listed conversation selected and clear the stale transcript until
@@ -157,6 +201,19 @@ pub fn conversation_item(conversation: &Conversation) -> ConversationItem {
         time: time_label(conversation.last_message_at),
         participant_count: conversation.participants.len(),
     }
+}
+
+fn message_preview(message: &Message) -> String {
+    message
+        .parts()
+        .iter()
+        .filter_map(|part| match part {
+            MessagePart::Text(text) => Some(text.as_str()),
+            MessagePart::Attachment(_) => Some("[attachment]"),
+            MessagePart::Unsupported { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn message_item(message: &Message, conversation: Option<&Conversation>) -> MessageItem {

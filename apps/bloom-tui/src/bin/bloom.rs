@@ -2,15 +2,17 @@
 //!
 //! `bloom --doctor` runs read-only diagnostics instead and never starts anything.
 //! `bloom --demo` runs a fully isolated synthetic session and never probes or
-//! reuses the normal daemon socket.
+//! reuses the normal daemon socket. `bloom --gui` opens the opt-in GPUI client
+//! against the same daemon socket instead of the terminal client.
 
 #[cfg(unix)]
 fn usage() -> &'static str {
-    "usage: bloom [--demo | --doctor | --help]\n\
+    "usage: bloom [--demo | --doctor | --gui | --help]\n\
      \n\
      With no arguments, start the daemon if needed and open the TUI.\n\
      --demo    run an isolated synthetic session under a fresh private root\n\
      --doctor  print read-only diagnostics and exit\n\
+     --gui     open the opt-in GPUI client against the daemon socket\n\
      --help    print this help and exit\n"
 }
 
@@ -33,6 +35,7 @@ fn main() -> std::process::ExitCode {
         // diagnostics or help; reject extra arguments instead.
         Some("--doctor") => bloom_tui::launcher::doctor(),
         Some("--demo") => bloom_tui::launcher::run_demo(),
+        Some("--gui") => bloom_tui::launcher::run_gui(),
         Some("--help") | Some("-h") => {
             print!("{}", usage());
             std::process::ExitCode::SUCCESS

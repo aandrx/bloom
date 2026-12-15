@@ -1,10 +1,11 @@
 //! Integration tests for the installed `bloom` launcher.
 //!
-//! Stub `bloomd`/`bloom-tui` scripts stand in for the real binaries so the
-//! process lifecycle (start, wait, reuse, stop) is exercised without an engine.
+//! Stub `bloomd`/`bloom-tui`/`bloom-gpui` scripts stand in for the real binaries
+//! so the process lifecycle (start, wait, reuse, stop) is exercised without an
+//! engine.
 #![cfg(unix)]
 
-use bloom_tui::launcher::run_app;
+use bloom_tui::launcher::{run_app, run_gui_app};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,22 @@ fn tui_stub(directory: &Path, probe: &Path) -> PathBuf {
              import os\n\
              open({probe:?}, 'w').write(os.environ.get('BLOOM_SOCKET_PATH', ''))\n\
              raise SystemExit(0)\n",
+            probe = probe.to_string_lossy(),
+        ),
+    );
+    path
+}
+
+/// A GUI stub that records its arguments and exits with the given status.
+fn gui_stub(directory: &Path, probe: &Path, exit_code: i32) -> PathBuf {
+    let path = directory.join("bloom-gpui");
+    write_script(
+        &path,
+        &format!(
+            "#!/usr/bin/env python3\n\
+             import sys\n\
+             open({probe:?}, 'w').write('\\n'.join(sys.argv[1:]))\n\
+             raise SystemExit({exit_code})\n",
             probe = probe.to_string_lossy(),
         ),
     );
@@ -129,5 +146,156 @@ fn a_daemon_that_exits_during_startup_is_reported_without_running_the_tui() {
     assert!(
         !probe.exists(),
         "the TUI must not open when the daemon never came up"
+    );
+}
+
+#[test]
+fn gui_starts_a_daemon_passes_the_explicit_socket_and_stops_its_own_daemon() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("bloomd.sock");
+    let log = directory.path().join("private/bloomd.log");
+    let pid_file = directory.path().join("daemon.pid");
+    let probe = directory.path().join("gui.probe");
+    let daemon = daemon_stub(directory.path(), &pid_file);
+    let gui = gui_stub(directory.path(), &probe, 0);
+
+    let code = run_gui_app(Some(&daemon), Some(&gui), &socket, &log);
+    assert_eq!(code, ExitCode::SUCCESS);
+
+    assert_eq!(
+        fs::read_to_string(&probe).unwrap(),
+        format!("--socket\n{}", socket.to_string_lossy()),
+        "the GUI must receive only the explicit socket argument"
+    );
+    let pid: i32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        !process_is_alive(pid),
+        "the launcher must stop the daemon it started"
+    );
+}
+
+#[test]
+fn gui_exit_status_is_returned_after_stopping_its_own_daemon() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("bloomd.sock");
+    let pid_file = directory.path().join("daemon.pid");
+    let probe = directory.path().join("gui.probe");
+    let daemon = daemon_stub(directory.path(), &pid_file);
+    let gui = gui_stub(directory.path(), &probe, 7);
+
+    let code = run_gui_app(
+        Some(&daemon),
+        Some(&gui),
+        &socket,
+        &directory.path().join("private/bloomd.log"),
+    );
+    assert_eq!(code, ExitCode::from(7));
+    let pid: i32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        !process_is_alive(pid),
+        "the launcher must stop the daemon it started"
+    );
+}
+
+#[test]
+fn gui_reuses_an_already_listening_daemon_without_owning_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("bloomd.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let probe = directory.path().join("gui.probe");
+    let gui = gui_stub(directory.path(), &probe, 0);
+
+    let code = run_gui_app(
+        Some(Path::new("/nonexistent/bloomd")),
+        Some(&gui),
+        &socket,
+        &directory.path().join("private/bloomd.log"),
+    );
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert_eq!(
+        fs::read_to_string(&probe).unwrap(),
+        format!("--socket\n{}", socket.to_string_lossy())
+    );
+
+    // The pre-existing listener is untouched: dropping it must succeed cleanly.
+    drop(listener);
+}
+
+#[test]
+fn missing_gui_binary_fails_without_starting_a_daemon_or_running_the_tui() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("bloomd.sock");
+    let pid_file = directory.path().join("daemon.pid");
+    let tui_probe = directory.path().join("tui.probe");
+    let daemon = daemon_stub(directory.path(), &pid_file);
+    let _tui = tui_stub(directory.path(), &tui_probe);
+
+    let code = run_gui_app(
+        Some(&daemon),
+        None,
+        &socket,
+        &directory.path().join("private/bloomd.log"),
+    );
+    assert_ne!(code, ExitCode::SUCCESS);
+    assert!(!pid_file.exists(), "a missing GUI must not start a daemon");
+    assert!(!tui_probe.exists(), "a missing GUI must not run the TUI");
+}
+
+#[test]
+fn gui_is_not_launched_when_the_daemon_fails_to_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("bloomd.sock");
+    let probe = directory.path().join("gui.probe");
+    let daemon = directory.path().join("bloomd");
+    write_script(&daemon, "#!/bin/sh\nexit 7\n");
+    let gui = gui_stub(directory.path(), &probe, 0);
+
+    let code = run_gui_app(
+        Some(&daemon),
+        Some(&gui),
+        &socket,
+        &directory.path().join("private/bloomd.log"),
+    );
+    assert_ne!(code, ExitCode::SUCCESS);
+    assert!(
+        !probe.exists(),
+        "the GUI must not launch when the daemon never came up"
+    );
+}
+
+#[test]
+fn gui_exec_failure_cleans_up_the_owned_daemon() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("bloomd.sock");
+    let pid_file = directory.path().join("daemon.pid");
+    let daemon = daemon_stub(directory.path(), &pid_file);
+
+    let code = run_gui_app(
+        Some(&daemon),
+        Some(Path::new("/nonexistent/bloom-gpui")),
+        &socket,
+        &directory.path().join("private/bloomd.log"),
+    );
+    assert_eq!(code, ExitCode::from(1));
+    assert!(
+        pid_file.exists(),
+        "the owned daemon started before the exec"
+    );
+    let pid: i32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        !process_is_alive(pid),
+        "the launcher must stop the daemon it started after a GUI exec failure"
     );
 }

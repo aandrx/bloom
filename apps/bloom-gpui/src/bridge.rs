@@ -1,12 +1,14 @@
-//! Tokio worker thread and channel bridge for the read-only GPUI client.
+//! Tokio worker thread and channel bridge for the GPUI client.
 //!
 //! All socket work runs on a dedicated background thread with its own Tokio
 //! runtime. The UI only exchanges plain messages over channels; it never
 //! blocks on IPC and never needs a window to exercise this module in tests.
 
 use bloom_client::daemon::{self, ConnectionState, Snapshot, SnapshotRequest};
-use bloom_domain::ConversationId;
+use bloom_client::outbox::SendFailure;
+use bloom_domain::{ConversationId, Message, MessageId, MessagePart, OutgoingBody, SessionState};
 use bloom_ipc::client::BloomClient;
+use bloom_ipc::{EventKind, ReadinessSnapshot};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use futures::StreamExt;
 use std::path::PathBuf;
@@ -15,13 +17,29 @@ use std::thread::JoinHandle;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BridgeCommand {
     Select(ConversationId),
+    Send {
+        attempt: u64,
+        conversation: ConversationId,
+        body: String,
+    },
     Shutdown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BridgeUpdate {
     Connection(ConnectionState),
+    Readiness(ReadinessSnapshot),
+    Session(SessionState),
     Snapshot(Snapshot),
+    Message {
+        conversation_id: ConversationId,
+        message: Message,
+    },
+    SendFinished {
+        attempt: u64,
+        conversation: ConversationId,
+        result: Result<MessageId, SendFailure>,
+    },
     Failed(String),
 }
 
@@ -53,6 +71,16 @@ impl Bridge {
     pub fn select(&self, id: ConversationId) -> bool {
         self.commands
             .unbounded_send(BridgeCommand::Select(id))
+            .is_ok()
+    }
+
+    pub fn send(&self, attempt: u64, conversation: ConversationId, body: String) -> bool {
+        self.commands
+            .unbounded_send(BridgeCommand::Send {
+                attempt,
+                conversation,
+                body,
+            })
             .is_ok()
     }
 
@@ -93,12 +121,8 @@ fn run_worker(
     runtime.block_on(async move {
         let client = BloomClient::new(socket);
         let _ = updates.unbounded_send(BridgeUpdate::Connection(ConnectionState::Connecting));
-        match daemon::snapshot(&client, SnapshotRequest::default()).await {
-            Ok(snapshot) => {
-                let _ =
-                    updates.unbounded_send(BridgeUpdate::Connection(ConnectionState::Connected));
-                let _ = updates.unbounded_send(BridgeUpdate::Snapshot(snapshot));
-            }
+        let initial = match daemon::snapshot(&client, SnapshotRequest::default()).await {
+            Ok(snapshot) => snapshot,
             Err(error) => {
                 let _ =
                     updates.unbounded_send(BridgeUpdate::Failed(format!("Read failed: {error}")));
@@ -106,6 +130,41 @@ fn run_worker(
                     updates.unbounded_send(BridgeUpdate::Connection(ConnectionState::Disconnected));
                 return;
             }
+        };
+        match client.readiness().await {
+            Ok(readiness) => {
+                let _ = updates.unbounded_send(BridgeUpdate::Readiness(readiness));
+            }
+            Err(error) => {
+                let _ = updates
+                    .unbounded_send(BridgeUpdate::Failed(format!("Readiness failed: {error}")));
+            }
+        }
+        let _ = updates.unbounded_send(BridgeUpdate::Connection(ConnectionState::Connected));
+        let _ = updates.unbounded_send(BridgeUpdate::Snapshot(initial));
+
+        if let Ok(mut stream) = client.subscribe().await {
+            let event_updates = updates.clone();
+            tokio::spawn(async move {
+                while let Ok(event) = stream.next().await {
+                    let update = match event.event {
+                        EventKind::Message {
+                            conversation_id,
+                            message,
+                            ..
+                        } => BridgeUpdate::Message {
+                            conversation_id,
+                            message,
+                        },
+                        EventKind::Session { state } => BridgeUpdate::Session(state),
+                        EventKind::Readiness { snapshot } => BridgeUpdate::Readiness(snapshot),
+                        _ => continue,
+                    };
+                    if event_updates.unbounded_send(update).is_err() {
+                        break;
+                    }
+                }
+            });
         }
 
         while let Some(command) = commands.next().await {
@@ -121,6 +180,30 @@ fn run_worker(
                             )));
                         }
                     }
+                }
+                BridgeCommand::Send {
+                    attempt,
+                    conversation,
+                    body,
+                } => {
+                    let send_client = client.clone();
+                    let send_updates = updates.clone();
+                    tokio::spawn(async move {
+                        let result = send_client
+                            .send(
+                                conversation.clone(),
+                                OutgoingBody {
+                                    parts: vec![MessagePart::Text(body)],
+                                },
+                            )
+                            .await
+                            .map_err(SendFailure::from);
+                        let _ = send_updates.unbounded_send(BridgeUpdate::SendFinished {
+                            attempt,
+                            conversation,
+                            result,
+                        });
+                    });
                 }
                 BridgeCommand::Shutdown => break,
             }

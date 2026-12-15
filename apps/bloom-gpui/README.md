@@ -1,7 +1,8 @@
-# Bloom GPUI client skeleton
+# Bloom GPUI client
 
-Read-only GPUI client shell for Bloom. It is a **separate Cargo workspace**,
-like `spike/gpui`, and is not a root workspace member.
+GPUI client for Bloom with existing-conversation text sending. It is a
+**separate Cargo workspace**, like `spike/gpui`, and is not a root workspace
+member.
 
 ## What it does
 
@@ -11,12 +12,27 @@ like `spike/gpui`, and is not a root workspace member.
 - Reads the conversation list and selected transcript through
   `bloom_client::daemon` and `BloomClient`.
 - Shows the conversation list and virtualized transcript in the spike layout,
-  with responsive sidebar/details breakpoints and a disabled read-only composer.
+  with responsive sidebar/details breakpoints and a working composer for an
+  existing conversation.
+- Sends text through the shared `bloom_client::outbox` state machine: one text
+  send in flight, attempt-correlated results, stale results ignored, parked
+  bodies kept until acknowledgment, and explicit uncertainty never auto-retried.
+- Keeps composer drafts bound to the selected conversation. Switching chats
+  preserves each draft and never sends or restores a draft to another recipient.
+- Refuses sends before IPC when readiness is missing or not sendable, the engine
+  is not ready, the session is Blocked/Failed/Disconnected, the session is
+  read-only, or the selected chat is in `blocked_conversations`. Refusal,
+  uncertainty and recovery wording match the terminal client.
+- Fetches daemon readiness and subscribes for Session, Readiness and Message
+  events so the send gate and transcript reflect current daemon state.
 - Runs Tokio on a background thread and bridges model updates to GPUI over
   channels.
 
-It has no sending, composer edits, draft writes/deletes, attachment actions,
-notifications, packaging, or production visual/accessibility work.
+It has no daemon draft persistence, attachments, reactions, new-chat flow,
+notifications, packaging, or production visual/accessibility work. Drafts are
+local to the running window; the default safety posture remains synthetic
+fixtures only with an explicit socket, never a live account or default daemon
+path.
 
 ## Build and test
 
@@ -37,7 +53,7 @@ headers.
 
 ## Run against a synthetic fixture
 
-Never point this skeleton at a live Bloom daemon. Start the synthetic fixture
+Never point this client at a live Bloom daemon. Start the synthetic fixture
 with a temporary socket and store, then pass that socket explicitly:
 
 ```sh
@@ -55,10 +71,19 @@ both socket and store, preseed synthetic fixtures, and terminate the child.
 
 - `args` unit tests cover required explicit socket parsing and reject missing,
   duplicate, empty or unknown arguments.
-- `model` unit tests cover snapshot conversion, message display labels,
-  selection clearing and stale-revision rejection.
+- `model` unit tests cover snapshot conversion, message display labels, live
+  message updates, selection clearing and stale-revision rejection.
+- `send` unit tests cover attempt allocation, single in-flight refusal, stale
+  results, per-conversation draft ownership, parked bodies until success,
+  immediate versus deferred recovery, explicit uncertainty without auto-retry,
+  readiness/session/read-only/blocked gates, exact wording and blocked
+  conversations injected through synthetic `ReadinessSnapshot` values.
 - `bridge` unit tests cover channel failure reporting without a daemon.
 - `tests/fake_daemon.rs` starts `scripts/stateful-fake-daemon.py` on an
-  isolated temporary socket and store, verifies initial list/transcript loading
-  and selection through the bridge/model, and checks the fixture store was not
-  mutated.
+  isolated temporary socket and store for each test. It covers read-only
+  loading, successful exact-body sending with parked/draft cleanup and Sent
+  feedback, refusal of a second send while in flight, `--reject-first-send`
+  restoring the draft without automatic retry followed by one explicit retry,
+  `--startup-identity-conflict` refusing before IPC with the store unchanged,
+  and a blocked session event gating a ready daemon. Each test kills and reaps
+  its fixture child.
