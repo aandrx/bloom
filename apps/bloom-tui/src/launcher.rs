@@ -1184,18 +1184,18 @@ pub fn doctor_checks(input: &DoctorInput) -> Vec<DoctorCheck> {
     let mut checks = Vec::new();
 
     let mut bloomd = None;
-    for name in ["bloom-tui", "bloomd"] {
+    for (name, required) in [("bloom-tui", true), ("bloomd", true), ("bloom-gpui", false)] {
         let label = format!("companion {name}");
         match find_companion(&input.executable, input.path_env.as_deref(), name) {
             Some(found) => {
                 if name == "bloomd" {
                     bloomd = Some(found.path.clone());
                 }
-                checks.push(DoctorCheck::pass(label, true, found.detail()));
+                checks.push(DoctorCheck::pass(label, required, found.detail()));
             }
             None => checks.push(DoctorCheck::fail(
                 label,
-                true,
+                required,
                 "not found next to the launcher or on PATH",
             )),
         }
@@ -1324,16 +1324,19 @@ pub fn doctor_checks(input: &DoctorInput) -> Vec<DoctorCheck> {
 }
 
 /// Render one line per check. Only check names, paths, and sources are printed.
+/// A missing optional companion is reported as `warn`, never as `FAIL`.
 pub fn doctor_report(checks: &[DoctorCheck]) -> String {
     checks
         .iter()
         .map(|check| {
-            format!(
-                "{:<4} {}: {}\n",
-                if check.ok { "ok" } else { "FAIL" },
-                check.name,
-                check.detail
-            )
+            let status = if check.ok {
+                "ok"
+            } else if check.required {
+                "FAIL"
+            } else {
+                "warn"
+            };
+            format!("{:<4} {}: {}\n", status, check.name, check.detail)
         })
         .collect()
 }
@@ -1490,9 +1493,9 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// A synthetic prefix with every required piece present.
+    /// A synthetic prefix with every required piece and the optional GUI present.
     fn complete_input(prefix: &Path) -> DoctorInput {
-        for name in ["bloom", "bloom-tui", "bloomd"] {
+        for name in ["bloom", "bloom-tui", "bloomd", "bloom-gpui"] {
             write_executable(&prefix.join(name));
         }
         let sidecar = prefix.join("bloom-engine/bloom_engine.dart");
@@ -1575,6 +1578,34 @@ mod tests {
     }
 
     #[test]
+    fn optional_gui_companion_is_ok_when_present() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = complete_input(directory.path());
+        let checks = doctor_checks(&input);
+        let gui = check_named(&checks, "companion bloom-gpui");
+        assert!(gui.ok);
+        assert!(!gui.required);
+        assert!(gui.detail.contains("bloom-gpui"));
+        assert_eq!(doctor_exit_code(&checks), 0);
+    }
+
+    #[test]
+    fn missing_optional_gui_companion_warns_without_failing() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = complete_input(directory.path());
+        fs::remove_file(directory.path().join("bloom-gpui")).unwrap();
+        let checks = doctor_checks(&input);
+        let gui = check_named(&checks, "companion bloom-gpui");
+        assert!(!gui.ok);
+        assert!(!gui.required);
+        let report = doctor_report(&checks);
+        assert!(report.contains("warn companion bloom-gpui: not found"));
+        assert!(!report.contains("FAIL companion bloom-gpui"));
+        assert!(!report.contains("FAIL"));
+        assert_eq!(doctor_exit_code(&checks), 0);
+    }
+
+    #[test]
     fn doctor_prefix_sidecar_matches_the_shared_resolver_source() {
         let directory = tempfile::tempdir().unwrap();
         let mut input = complete_input(directory.path());
@@ -1582,7 +1613,7 @@ mod tests {
         // prefix layout; the legacy sibling stays to prove prefix precedence.
         let bin = directory.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        for name in ["bloom", "bloom-tui", "bloomd"] {
+        for name in ["bloom", "bloom-tui", "bloomd", "bloom-gpui"] {
             fs::rename(directory.path().join(name), bin.join(name)).unwrap();
         }
         input.executable = bin.join("bloom");
@@ -1691,7 +1722,15 @@ mod tests {
         let optional_fail = DoctorCheck::fail("optional", false, "absent");
         let required_fail = DoctorCheck::fail("required", true, "absent");
         assert_eq!(doctor_exit_code(std::slice::from_ref(&ok)), 0);
+        assert_eq!(
+            doctor_report(std::slice::from_ref(&optional_fail)),
+            "warn optional: absent\n"
+        );
         assert_eq!(doctor_exit_code(&[ok, optional_fail]), 0);
+        assert_eq!(
+            doctor_report(std::slice::from_ref(&required_fail)),
+            "FAIL required: absent\n"
+        );
         assert_eq!(doctor_exit_code(&[required_fail]), 1);
     }
 }

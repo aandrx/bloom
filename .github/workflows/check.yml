@@ -72,6 +72,43 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+  # The GPUI client is a separate Cargo workspace with its own lockfile and
+  # pinned libc; keep its Linux GUI build requirements out of the root rust job.
+  gpui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      # Keep in sync with rust-toolchain.toml; bump deliberately after verification.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.97.1
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            apps/bloom-gpui -> target
+      - name: Install GPUI Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-xkb-dev libx11-dev libx11-xcb-dev \
+            libxau-dev libxdmcp-dev libfontconfig1-dev libfreetype-dev \
+            pkg-config
+      - name: Formatting
+        run: cargo fmt --manifest-path apps/bloom-gpui/Cargo.toml -- --check
+      - name: Check
+        run: cargo check --manifest-path apps/bloom-gpui/Cargo.toml --all-targets
+      - name: Tests
+        run: cargo test --manifest-path apps/bloom-gpui/Cargo.toml
+        env:
+          TZ: UTC
+      - name: Clippy
+        run: cargo clippy --manifest-path apps/bloom-gpui/Cargo.toml --all-targets -- -D warnings
+      - name: Build
+        run: cargo build --manifest-path apps/bloom-gpui/Cargo.toml
+
   engine-sidecar:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

@@ -7,7 +7,7 @@ and is loaded at runtime. The post-install step `dart pub get` is explicit and
 separate.
 
 Usage:
-    stage-prefix --bin-dir DIR --prefix DIR [--with-sidecar] [--dry-run] [--force]
+    stage-prefix --bin-dir DIR --prefix DIR [--with-sidecar] [--with-gui] [--dry-run] [--force]
 """
 import hashlib
 import json
@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 BINARIES = ('bloom', 'bloom-tui', 'bloomd')
+GUI_BINARY = 'bloom-gpui'
 SIDECAR_RUNTIME = ('bin', 'lib', 'pubspec.yaml', 'pubspec.lock')
 SKIP_DIRS = {'.dart_tool', 'build', '.pub-cache', '.packages'}
 SKIP_SUFFIXES = ('.snapshot', '.dill')
@@ -41,10 +42,10 @@ def usage(message):
 
 def parse_args(argv):
     options = {'bin_dir': None, 'prefix': None, 'with_sidecar': False,
-               'dry_run': False, 'force': False}
+               'with_gui': False, 'dry_run': False, 'force': False}
     seen = set()
-    flags = {'--with-sidecar': 'with_sidecar', '--dry-run': 'dry_run',
-             '--force': 'force'}
+    flags = {'--with-sidecar': 'with_sidecar', '--with-gui': 'with_gui',
+             '--dry-run': 'dry_run', '--force': 'force'}
     values = {'--bin-dir': 'bin_dir', '--prefix': 'prefix'}
     index = 0
     while index < len(argv):
@@ -137,7 +138,10 @@ def build_plan(options, source_root):
 
     if not bin_dir.is_dir():
         raise Refused(f'bin directory does not exist: {options["bin_dir"]}')
-    missing = [name for name in BINARIES if not (bin_dir / name).is_file()]
+    required_binaries = list(BINARIES)
+    if options['with_gui']:
+        required_binaries.append(GUI_BINARY)
+    missing = [name for name in required_binaries if not (bin_dir / name).is_file()]
     if missing:
         raise Refused(f'missing binary in bin directory: {", ".join(missing)}')
 
@@ -169,6 +173,8 @@ def build_plan(options, source_root):
     plan.append((license_path, Path('LICENSE')))
     for name in BINARIES:
         plan.append((bin_dir / name, Path('bin') / name))
+    if options['with_gui']:
+        plan.append((bin_dir / GUI_BINARY, Path('bin') / GUI_BINARY))
 
     notices = source_root / 'third-party-notices'
     if not notices.is_dir():

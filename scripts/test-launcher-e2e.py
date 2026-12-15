@@ -537,7 +537,8 @@ class CheckoutLauncherProfile(unittest.TestCase):
             '#!/usr/bin/env python3\n'
             'import sys\n'
             'from pathlib import Path\n'
-            "Path('cargo.args').write_text(' '.join(sys.argv[1:]))\n"
+            "with Path('cargo.args').open('a') as handle:\n"
+            "    handle.write(' '.join(sys.argv[1:]) + '\\n')\n"
         )
         cargo.chmod(0o755)
         self.env = dict(
@@ -593,6 +594,26 @@ class CheckoutLauncherProfile(unittest.TestCase):
                 "Path('wrong-profile.marker').write_text('used')\n"
                 'raise SystemExit(1)\n'
             ))
+
+    def install_gui_wrapper_fixture(self, profile):
+        # Never exec the real launcher here: a stub target binary records the
+        # wrapper handoff, and the prebuilt GPUI binary is a plain file.
+        self.stub(profile, 'bloom', (
+            'import json, sys\n'
+            'from pathlib import Path\n'
+            f"gui = Path('target/{profile}/bloom-gpui')\n"
+            "Path('launcher.json').write_text(json.dumps({\n"
+            "    'argv': sys.argv[1:],\n"
+            "    'gui_exists': gui.is_file(),\n"
+            "    'gui_mode': oct(gui.stat().st_mode & 0o777) if gui.is_file() else None,\n"
+            "    'gui_text': gui.read_text() if gui.is_file() else None,\n"
+            '}))\n'
+        ))
+        gpui = (self.root / 'apps' / 'bloom-gpui' / 'target' / profile /
+                'bloom-gpui')
+        gpui.parent.mkdir(parents=True, exist_ok=True)
+        gpui.write_text(f'#!/bin/sh\n# fake {profile} bloom-gpui\n')
+        gpui.chmod(0o755)
 
     def run_launcher(self, *arguments):
         return subprocess.run(
@@ -749,6 +770,41 @@ class CheckoutLauncherProfile(unittest.TestCase):
             if child.stderr:
                 child.stderr.close()
 
+    def test_gui_flag_builds_both_workspaces_and_places_the_release_sibling(self):
+        self.install_gui_wrapper_fixture('release')
+        result = self.run_launcher('--gui')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = (self.root / 'cargo.args').read_text().splitlines()
+        self.assertEqual(lines, [
+            'build --release -p bloomd -p bloom-tui',
+            'build --manifest-path apps/bloom-gpui/Cargo.toml --release',
+        ])
+        launcher = json.loads((self.root / 'launcher.json').read_text())
+        self.assertEqual(launcher['argv'], ['--gui'])
+        self.assertTrue(launcher['gui_exists'])
+        self.assertEqual(launcher['gui_mode'], '0o755')
+        self.assertEqual(launcher['gui_text'],
+                         '#!/bin/sh\n# fake release bloom-gpui\n')
+        self.assertFalse((self.root / 'tui.marker').exists())
+
+    def test_gui_flag_with_debug_builds_both_workspaces_in_debug(self):
+        self.install_gui_wrapper_fixture('debug')
+        result = self.run_launcher('--gui', '--debug')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = (self.root / 'cargo.args').read_text().splitlines()
+        self.assertEqual(lines, [
+            'build -p bloomd -p bloom-tui',
+            'build --manifest-path apps/bloom-gpui/Cargo.toml',
+        ])
+        self.assertNotIn('--release', '\n'.join(lines))
+        launcher = json.loads((self.root / 'launcher.json').read_text())
+        self.assertEqual(launcher['argv'], ['--gui'])
+        self.assertTrue(launcher['gui_exists'])
+        self.assertEqual(launcher['gui_mode'], '0o755')
+        self.assertEqual(launcher['gui_text'],
+                         '#!/bin/sh\n# fake debug bloom-gpui\n')
+        self.assertFalse((self.root / 'tui.marker').exists())
+
     def test_demo_flag_builds_the_demo_profile_and_hands_to_the_launcher(self):
         # The demo profile builds target/demo and execs the installed-style
         # launcher, so the script never implements a second lifecycle.
@@ -782,12 +838,13 @@ class CheckoutLauncherOptions(unittest.TestCase):
             timeout=10,
         )
 
-    def test_help_documents_the_release_default_and_debug_opt_in(self):
+    def test_help_documents_the_release_default_debug_demo_and_gui_opt_ins(self):
         result = self.run_launcher('--help')
         self.assertEqual(result.returncode, 0)
         self.assertIn('--release', result.stdout)
         self.assertIn('--debug', result.stdout)
         self.assertIn('--demo', result.stdout)
+        self.assertIn('--gui', result.stdout)
         self.assertIn('(default)', result.stdout)
 
     def test_unknown_option_is_refused_before_building(self):
@@ -799,6 +856,25 @@ class CheckoutLauncherOptions(unittest.TestCase):
         result = self.run_launcher('--release', 'extra')
         self.assertEqual(result.returncode, 2)
         self.assertIn('usage:', result.stderr)
+
+    def test_duplicate_and_incompatible_options_are_refused(self):
+        cases = [
+            ('--gui', '--gui'),
+            ('--release', '--release'),
+            ('--debug', '--debug'),
+            ('--demo', '--demo'),
+            ('--release', '--debug'),
+            ('--demo', '--gui'),
+            ('--demo', '--release'),
+            ('--gui', 'extra'),
+            ('--help', '--gui'),
+            ('--help', '--help'),
+        ]
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                result = self.run_launcher(*arguments)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('usage:', result.stderr)
 
 
 if __name__ == '__main__':

@@ -5,7 +5,9 @@
 //! engine.
 #![cfg(unix)]
 
-use bloom_tui::launcher::{run_app, run_gui_app};
+use bloom_tui::launcher::{
+    doctor_checks, doctor_exit_code, doctor_report, run_app, run_gui_app, DoctorInput,
+};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -329,5 +331,78 @@ fn gui_exec_failure_cleans_up_the_owned_daemon() {
     assert!(
         !process_is_alive(pid),
         "the launcher must stop the daemon it started after a GUI exec failure"
+    );
+}
+
+#[test]
+fn doctor_reports_the_optional_gui_companion_without_executing_it() {
+    let _serial = serial();
+    let directory = tempfile::tempdir().unwrap();
+    let prefix = directory.path();
+    let marker = prefix.join("executed.marker");
+    let script = format!("#!/bin/sh\necho ran >> {:?}\n", marker.to_string_lossy());
+    for name in ["bloom", "bloom-tui", "bloomd", "bloom-gpui"] {
+        write_script(&prefix.join(name), &script);
+    }
+    let sidecar = prefix.join("bloom-engine/bloom_engine.dart");
+    fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+    fs::write(&sidecar, "// sidecar\n").unwrap();
+    let library = prefix.join("librust_lib_bluebubbles.so");
+    fs::write(&library, "engine library").unwrap();
+    let state = prefix.join("state");
+    fs::create_dir(&state).unwrap();
+    let dart = prefix.join("dart");
+    write_script(&dart, &script);
+    let input = DoctorInput {
+        executable: prefix.join("bloom"),
+        path_env: None,
+        engine_script: None,
+        engine_library: Some(library.into_os_string()),
+        engine_state: Some(state.into_os_string()),
+        dart: Some(dart.into_os_string()),
+        socket: prefix.join("absent.sock"),
+        socket_source: bloom_ipc::SocketSource::Default,
+        store_env: None,
+        data_home: None,
+        home: Some(prefix.to_path_buf()),
+        checkout: None,
+        repo_script: prefix.join("repo/bloom_engine.dart"),
+        flatpak_library: None,
+    };
+
+    let present = doctor_checks(&input);
+    let gui = present
+        .iter()
+        .find(|check| check.name == "companion bloom-gpui")
+        .unwrap();
+    assert!(gui.ok);
+    assert!(!gui.required);
+    assert_eq!(doctor_exit_code(&present), 0);
+
+    fs::remove_file(prefix.join("bloom-gpui")).unwrap();
+    let absent = doctor_checks(&input);
+    let gui = absent
+        .iter()
+        .find(|check| check.name == "companion bloom-gpui")
+        .unwrap();
+    assert!(!gui.ok);
+    assert!(!gui.required);
+    let report = doctor_report(&absent);
+    assert!(report.contains("warn companion bloom-gpui: not found"));
+    assert!(!report.contains("FAIL"));
+    assert_eq!(doctor_exit_code(&absent), 0);
+    assert!(
+        !marker.exists(),
+        "doctor must not execute companions or Dart"
+    );
+
+    fs::remove_file(prefix.join("bloomd")).unwrap();
+    let failed = doctor_checks(&input);
+    let report = doctor_report(&failed);
+    assert!(report.contains("FAIL companion bloomd: not found"));
+    assert_eq!(doctor_exit_code(&failed), 1);
+    assert!(
+        !marker.exists(),
+        "doctor must not execute companions or Dart"
     );
 }

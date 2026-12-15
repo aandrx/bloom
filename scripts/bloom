@@ -14,26 +14,72 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
 profile=release
+release_opt=0
+debug_opt=0
+demo_opt=0
+gui_opt=0
+help_opt=0
 usage() {
   cat <<'EOF'
-usage: scripts/bloom [--release|--debug|--demo]
+usage: scripts/bloom [--release|--debug] [--gui]
+       scripts/bloom --demo
   --release  build and run the optimized daemon and TUI (default)
   --debug    build and run the debug daemon and TUI
+  --gui      also build and run the opt-in GPUI client (with --release or --debug)
   --demo     build and run an isolated synthetic demo session (never reads .env)
 EOF
 }
-if [ "$#" -gt 1 ]; then
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --release)
+      [ "$release_opt" -eq 0 ] || { usage >&2; exit 2; }
+      release_opt=1
+      ;;
+    --debug)
+      [ "$debug_opt" -eq 0 ] || { usage >&2; exit 2; }
+      debug_opt=1
+      ;;
+    --demo)
+      [ "$demo_opt" -eq 0 ] || { usage >&2; exit 2; }
+      demo_opt=1
+      ;;
+    --gui)
+      [ "$gui_opt" -eq 0 ] || { usage >&2; exit 2; }
+      gui_opt=1
+      ;;
+    -h|--help)
+      [ "$help_opt" -eq 0 ] || { usage >&2; exit 2; }
+      help_opt=1
+      ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+if [ "$help_opt" -eq 1 ]; then
+  if [ "$release_opt" -eq 1 ] || [ "$debug_opt" -eq 1 ] \
+    || [ "$demo_opt" -eq 1 ] || [ "$gui_opt" -eq 1 ]; then
+    usage >&2
+    exit 2
+  fi
+  usage
+  exit 0
+fi
+if [ "$release_opt" -eq 1 ] && [ "$debug_opt" -eq 1 ]; then
   usage >&2
   exit 2
 fi
-case "${1:-}" in
-  "") ;;
-  --release) profile=release ;;
-  --debug) profile=debug ;;
-  --demo) profile=demo ;;
-  -h|--help) usage; exit 0 ;;
-  *) usage >&2; exit 2 ;;
-esac
+if [ "$demo_opt" -eq 1 ] && { [ "$release_opt" -eq 1 ] || [ "$debug_opt" -eq 1 ] || [ "$gui_opt" -eq 1 ]; }; then
+  usage >&2
+  exit 2
+fi
+if [ "$demo_opt" -eq 1 ]; then
+  profile=demo
+elif [ "$debug_opt" -eq 1 ]; then
+  profile=debug
+fi
 
 # The demo profile never sources .env: the session must not inherit real socket,
 # store, engine, or opener settings from a developer checkout. The installed-style
@@ -75,7 +121,24 @@ else
   bin_dir=target/debug
 fi
 
+if [ "$gui_opt" -eq 1 ]; then
+  echo "building bloom-gpui ($profile profile)..." >&2
+  if [ "$profile" = release ]; then
+    CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} cargo build --manifest-path apps/bloom-gpui/Cargo.toml --release
+  else
+    CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} cargo build --manifest-path apps/bloom-gpui/Cargo.toml
+  fi
+  # The separate GPUI workspace has its own target directory; place its binary
+  # beside the launcher so `bloom --gui` discovers it as a sibling.
+  mkdir -p "$root/$bin_dir"
+  cp "$root/apps/bloom-gpui/target/$profile/bloom-gpui" "$root/$bin_dir/bloom-gpui"
+  chmod 0755 "$root/$bin_dir/bloom-gpui"
+fi
+
 # The installed launcher owns the daemon lifecycle: it reuses a listening daemon,
 # otherwise starts one, cleans up only its own daemon, and resolves the socket and
 # log itself. Exec it so the wrapper does not duplicate that process ownership.
+if [ "$gui_opt" -eq 1 ]; then
+  exec "$root/$bin_dir/bloom" --gui
+fi
 exec "$root/$bin_dir/bloom"

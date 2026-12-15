@@ -29,10 +29,39 @@ member.
   channels.
 
 It has no daemon draft persistence, attachments, reactions, new-chat flow,
-notifications, packaging, or production visual/accessibility work. Drafts are
-local to the running window; the default safety posture remains synthetic
-fixtures only with an explicit socket, never a live account or default daemon
-path.
+notifications, completed distribution packaging, or production
+visual/accessibility work. Drafts are local to the running window; the default
+safety posture remains synthetic fixtures only with an explicit socket, never a
+live account or default daemon path.
+
+## Packaging and run path
+
+The GPUI client remains opt-in and is not a supported client pending step 3
+validation in [docs/gpui-validation.md](../../docs/gpui-validation.md). Root
+`cargo install` and the default `scripts/bloom` path still build and install only
+the terminal client and daemon; they do not build this separate workspace.
+
+- From a checkout, `./scripts/bloom --gui` (or `--debug --gui`) builds both
+  workspaces in the same profile, places `bloom-gpui` beside the launcher under
+  `target/<profile>/`, and runs `bloom --gui`.
+- For an installed path, build
+  `cargo build --manifest-path apps/bloom-gpui/Cargo.toml --release` and place
+  `apps/bloom-gpui/target/release/bloom-gpui` beside the installed `bloom`
+  launcher (normally `$CARGO_HOME/bin`, such as `~/.cargo/bin/bloom-gpui`), then
+  run `bloom --gui`. `bloom --gui` also accepts a `bloom-gpui` binary on `PATH`.
+- `bloom --doctor` reports an optional `companion bloom-gpui` check as `ok` when
+  present and as a non-required `warn` when absent; required TUI and daemon
+  failures are unchanged.
+- `scripts/stage-prefix --with-gui` stages the fourth binary at
+  `<prefix>/bin/bloom-gpui` and records it in the manifest; without the flag the
+  existing three-binary layout is unchanged.
+
+Linux builds require X11/Wayland development headers (`libxcb`,
+`libxkbcommon`, `libxkbcommon-x11` and related xcb libraries); the corresponding
+libraries are required at runtime. The separate CI `gpui` job and the generated
+`gpui-manifest.md` notice bundle now cover this workspace; legal/licensing review
+of the expanded notice bundle and the remaining presented-frame, manual IME,
+selection, accessibility and preview validation remain open.
 
 ## Build and test
 

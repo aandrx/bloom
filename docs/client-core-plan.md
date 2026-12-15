@@ -1,6 +1,6 @@
 # Client core extraction (GPUI step 1)
 
-**Status: step 1 A-C and step 2 D-G have landed; step 3 validation has started and is not passed. The GPUI client is not yet supported; TUI synthetic and actual-PTY gates and the GPUI workspace gates pass on the current tree.** This is step 1 of the windowed-client route in
+**Status: step 1 A-C and step 2 D-G have landed; step 3 validation is in progress. Packaging, CI and notice gaps have a verified follow-up; presented-frame, manual IME/selection, accessibility and preview gaps remain, and the GPUI client is not yet supported. TUI synthetic and actual-PTY gates and the GPUI workspace gates pass on the current tree.** This is step 1 of the windowed-client route in
 [gpui-surface.md](gpui-surface.md). The sections below are written as issues,
 ready to post to the tracker; GitHub access was unavailable from the session
 that wrote them.
@@ -236,10 +236,13 @@ comparison against `design/previews/gpui-*.png`, and packaging review. See
       captures; the current client is a functional shell, not a visual/state
       match (missing home/search/background/mobile states and folder/avatar
       sidebar geometry; wide thread adds an unshown details pane).
-- [ ] Packaging review: performed; GPUI is absent from root install, the
-      `scripts/bloom` wrapper, CI, `bloom --doctor`, staging and the
-      third-party notice bundle. A release build succeeds but needs packaging
-      and notice work. No packaging changes were implemented in this unit.
+- [x] Packaging review and follow-up: performed; optional GPUI wrapper
+      (`scripts/bloom --gui`), `stage-prefix --with-gui`, optional
+      `bloom --doctor` check, README/packaging plan updates, a separate CI
+      `gpui` job and a regenerated 712-package GPUI notice manifest are
+      implemented and verified synthetically. Legal/licensing review of the
+      expanded bundle and a real staged-install smoke remain open before
+      distribution.
 
 The step 3 gates are not accepted yet; keep the TUI supported and do not call
 the GPUI client supported.

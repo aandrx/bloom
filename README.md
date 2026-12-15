@@ -75,6 +75,43 @@ overrides in a trusted `.env` file at the repository root (`BLOOM_ENGINE_STATE`,
 `BLOOM_SOCKET_PATH`). Only paths belong there, never secrets: the file is sourced
 as shell.
 
+### Optional GPUI client (unsupported)
+
+The GPUI client in `apps/bloom-gpui` is a separate Cargo workspace and an opt-in
+experimental client. It is not a supported client: step 3 validation remains open
+in [docs/gpui-validation.md](docs/gpui-validation.md). The default build, install,
+staging and launcher paths remain the three-binary terminal client unless you
+opt in explicitly.
+
+Building and running it on Linux needs X11/Wayland development headers
+(`libxcb`, `libxkbcommon`, `libxkbcommon-x11` and related xcb libraries) at build
+time, and the corresponding runtime libraries at launch.
+
+From the repository checkout, `./scripts/bloom --gui` (also
+`./scripts/bloom --release --gui` and `./scripts/bloom --debug --gui`) builds the
+daemon and TUI in that profile, builds `apps/bloom-gpui` in the same profile,
+places the `bloom-gpui` binary beside the launcher binary under
+`target/<profile>/`, and runs `bloom --gui` with the same environment, `.env` and
+socket behavior as the terminal client.
+
+For an installed path, build the separate workspace and place its binary beside
+the installed launchers (`cargo install --path apps/bloom-tui` normally writes
+them to `$CARGO_HOME/bin`, usually `~/.cargo/bin`):
+
+```sh
+cargo build --manifest-path apps/bloom-gpui/Cargo.toml --release
+install -m 0755 apps/bloom-gpui/target/release/bloom-gpui "$HOME/.cargo/bin/bloom-gpui"
+bloom --gui
+```
+
+With a custom `CARGO_HOME` or `cargo install --root <dir>`, place
+`bloom-gpui` in that install directory's `bin` instead. `bloom --gui` discovers a
+sibling or `PATH` `bloom-gpui`; `bloom --doctor` reports `companion bloom-gpui`
+as `ok` when present and as a non-required `warn` when absent.
+`scripts/stage-prefix --with-gui` stages it as an optional fourth binary at
+`<prefix>/bin/bloom-gpui`; without that flag the three-binary layout and
+manifest are unchanged.
+
 ### Installing the `bloom` command
 
 From the repository root, install the commands and prepare their runtime:

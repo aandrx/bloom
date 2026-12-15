@@ -3,7 +3,9 @@
 **Status: started, not passed. The GPUI client is not yet a supported client.**
 This record covers the step 3 gates from [client-core-plan.md](client-core-plan.md):
 presented-frame timing, manual IME and selection validation, accessibility,
-comparison against `design/previews/gpui-*.png`, and packaging review.
+comparison against `design/previews/gpui-*.png`, and packaging review. The
+packaging/CI/notices gaps found below have a follow-up implementation; see
+[Follow-up implementation](#follow-up-implementation-2026-12-15-verified).
 
 Evidence came from the `apps/bloom-gpui` workspace on 2026-12-15 under the
 pinned Rust 1.97.1 toolchain and a live niri Wayland session (eDP-1,
@@ -22,7 +24,7 @@ real daemon.
 | Manual IME and selection validation | Not validated | No input method service or input-injection tool is available in this session; code paths exist but manual platform validation did not happen. |
 | Accessibility | Blocked | GPUI 0.2.2 has no accessibility/AT-SPI implementation or API; the running app did not appear in the AT-SPI registry. |
 | Comparison against `design/previews/gpui-*.png` | Performed, gaps found | The working client is a functional shell, not a visual/state match for the previews. |
-| Packaging review | Performed, gaps found | The separate GPUI workspace is absent from installation, wrapper, CI, doctor and third-party notice paths. |
+| Packaging review | Performed; follow-up landed | Install/wrapper/doctor/staging, CI and third-party notices now cover GPUI; legal/licensing review remains open and the client remains unsupported. |
 
 ## Actual capture and preview comparison
 
@@ -138,8 +140,9 @@ accessible.
 
 ## Packaging review
 
-The GPUI track builds in its own workspace and is not yet part of any
-installation or release path:
+The initial review found the GPUI track was absent from the installation and
+release paths. Those specific gaps have since been implemented; the original
+findings are retained here as the evidence that drove the follow-up:
 
 - **Install shape**: `apps/bloom-gpui` has its own `[workspace]` table and
   `Cargo.lock`, with path dependencies into the root workspace and pinned
@@ -170,6 +173,48 @@ installation or release path:
   `bloomd`. GPUI 0.2.2 is pre-1.0 and Linux-focused; no platform matrix,
   desktop entry, notification integration or distribution approval exists.
 
+### Follow-up implementation (2026-12-15, verified)
+
+- `scripts/bloom --gui` supports the opt-in checkout path, combinable with
+  `--release`/`--debug`; it builds `apps/bloom-gpui` in the same profile and
+  places `bloom-gpui` beside the launcher under `target/<profile>/` before
+  running `bloom --gui`. Incompatible, duplicate and extra arguments exit 2.
+- `scripts/stage-prefix --with-gui` stages `bloom-gpui` as an optional fourth
+  binary at `<prefix>/bin/bloom-gpui` (mode 0755, manifest digest); the default
+  three-binary layout and manifest are unchanged.
+- `bloom --doctor` now reports an optional `companion bloom-gpui` check as `ok`
+  when present and as a non-required `warn` when absent, without changing exit
+  status or emitting a required `FAIL`. Required `bloom-tui`/`bloomd` failures
+  remain unchanged.
+- `README.md`, `apps/bloom-gpui/README.md` and `docs/packaging-plan.md` document
+  the optional install/build/run path, X11/Wayland headers, doctor behavior and
+  the staged fourth binary, while keeping the GPUI client explicitly
+  unsupported pending step 3.
+- `.github/workflows/check.yml` has a separate `gpui` job on ubuntu-24.04 that
+  installs the GUI build headers and runs formatting, check, headless tests,
+  strict Clippy and build for `apps/bloom-gpui/Cargo.toml`; the root `rust` job
+  still needs no GUI system libraries.
+- `scripts/generate-third-party-notices` now reads
+  `cargo metadata --manifest-path apps/bloom-gpui/Cargo.toml --locked` and emits
+  `third-party-notices/gpui-manifest.md` with 712 external packages and 390
+  copied notice files; 56 packages without package-specific files use the
+existing fallbacks plus a new authoritative local `CC0-1.0.txt` for
+`hexf-parse 0.2.1`. The root Rust (485) and Dart (52) manifests are unchanged,
+  and a second generator run is byte-identical.
+
+Verified on the integrated tree: workspace all-target tests (955 passed, 2
+ignored), Tokyo-timezone TUI (484) and client (80) tests, strict workspace
+Clippy, formatting, source guard, dependency tree, `sh -n scripts/bloom`, YAML
+parsing of the workflow, `scripts/test-third-party-notices.py` (485 Rust, 712
+GPUI, 52 Dart), `scripts/test-staging.py` with the staged doctor smoke (20
+tests), `scripts/test-launcher-e2e.py` (29 tests), and the GPUI workspace
+format/check/test (32)/Clippy/build gates. No live daemon, engine, account,
+registration or real GPUI launch against a live socket was used; the wrapper
+flows are covered with synthetic stub cargo/target processes. Legal/licensing
+review of the expanded notice bundle and an actual distribution smoke remain
+open. The other step 3 blockers above are unchanged, so the GPUI client stays
+unsupported.
+
 ## Exit condition for calling the GPUI client supported
 
 The current client does not meet the step 3 gate. Before claiming support,
@@ -185,7 +230,8 @@ resolve or explicitly accept each blocker:
 4. Implement and review the preview layout/states (home/search/background,
    folder sidebar and avatars, thread geometry, mobile layout) or revise the
    accepted design scope.
-5. Add GPUI packaging, CI, notice generation and doctor/install coverage, and
-   review the resulting dependency/licensing bundle.
+5. Finish the legal/licensing review of the expanded GPUI notice bundle and
+   run a real staged-install smoke with the optional fourth binary (packaging,
+   CI and notice generation code is now implemented).
 
 The terminal client remains the supported client while these remain open.

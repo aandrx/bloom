@@ -51,7 +51,7 @@ Start with [fresh-session handoff](handoff.md). The root [AGENTS.md](../AGENTS.m
 | [IDS validation gate](ids-validation-gate.md) | Independent registration remains blocked; existing-engine reuse does not open this gate |
 | [GPUI bookmark](gpui-surface.md) | Windowed-surface decision record and spike results; opt-in GPUI skeleton, not yet supported |
 | [Client core plan](client-core-plan.md) | Renderer-neutral `bloom-client` core and GPUI step 1-2 implementation record; step 3 validation in progress |
-| [GPUI validation](gpui-validation.md) | Step 3 gate record: preview comparison, presented-frame/IME/accessibility blockers, packaging review |
+| [GPUI validation](gpui-validation.md) | Step 3 gate record: preview comparison, presented-frame/IME/accessibility blockers, packaging review and the implemented packaging/CI/notices follow-up |
 | [Earlier product audit](product-audit.md) | Earlier completed iteration; baseline findings/counts/scores are historical |
 | [Earlier UX upgrade](tui-ux-upgrade.md) | Codex references and past design decisions; do not redispatch its phases |
 | [Earlier reliability follow-up](tui-reliability-next.md) | Historical investigation and durable-send design constraints; not an active task queue |

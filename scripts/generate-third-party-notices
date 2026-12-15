@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Generate a deterministic third-party notice bundle for Rust and Dart.
+"""Generate a deterministic third-party notice bundle for Rust, GPUI and Dart.
 
-Reads Cargo metadata and the resolved Dart package configuration. Copies unique
-license/notice files into third-party-notices/licenses, adds generic fallback
-texts for packages that declare a license but ship no file, and writes package
-manifests plus a README. No network access and no live install.
+Reads Cargo metadata for the root and GPUI workspaces plus the resolved Dart
+package configuration. Copies unique license/notice files into
+third-party-notices/licenses, adds generic fallback texts for packages that
+declare a license but ship no file, and writes package manifests plus a README.
+No network access and no live install.
 """
 import argparse
 import hashlib
@@ -19,7 +20,7 @@ from urllib.parse import unquote, urlparse
 ROOT = Path(__file__).resolve().parents[1]
 SIDECAR = ROOT / 'ext' / 'bloom-engine-sidecar' / 'dart'
 FALLBACK_SOURCE = ROOT / 'scripts' / 'third-party-fallbacks'
-FALLBACK_IDS = ('MIT', 'Apache-2.0', 'MPL-2.0')
+FALLBACK_IDS = ('MIT', 'Apache-2.0', 'MPL-2.0', 'CC0-1.0')
 LICENSE_NAME = re.compile(r'^(licen[cs]e|copying|notice|unlicense|copyright)', re.I)
 
 
@@ -61,6 +62,8 @@ def choose_fallback(expression):
         return 'Apache-2.0'
     if 'MPL-2.0' in expression:
         return 'MPL-2.0'
+    if 'CC0-1.0' in expression:
+        return 'CC0-1.0'
     return None
 
 
@@ -71,7 +74,7 @@ class Bundle:
             shutil.rmtree(root)
         (root / 'licenses').mkdir(parents=True)
         (root / 'fallbacks').mkdir()
-        self.license_counts = {'rust': 0, 'dart': 0}
+        self.license_counts = {'rust': 0, 'gpui': 0, 'dart': 0}
 
     def add_license(self, source, prefix):
         data = source.read_bytes()
@@ -155,9 +158,40 @@ def main():
                     'version': package['version'],
                     'license': package.get('license') or 'NO LICENSE DECLARED',
                     'repository': package.get('repository') or package.get('homepage') or '',
+                    'workspace': 'root',
                 })
         repository = package.get('repository') or package.get('homepage') or ''
         rust_rows.append(package_row(
+            package['name'], package['version'], package.get('license'), repository, refs, fallback
+        ))
+
+    gpui_metadata = run_json([
+        'cargo', 'metadata', '--manifest-path', 'apps/bloom-gpui/Cargo.toml',
+        '--locked', '--format-version', '1',
+    ], ROOT)
+    gpui_rows = []
+    gpui_fallbacks = 0
+    for package in sorted(gpui_metadata['packages'], key=lambda item: (item['name'], item['version'])):
+        if package.get('source') is None:
+            continue
+        root = Path(package['manifest_path']).parent
+        files = license_files(root)
+        refs = [bundle.add_license(source, 'gpui') for source in files]
+        fallback = None
+        if not refs:
+            fallback = choose_fallback(package.get('license'))
+            if fallback:
+                refs = [bundle.add_fallback(fallback)]
+                gpui_fallbacks += 1
+                fallback_rows.append({
+                    'name': package['name'],
+                    'version': package['version'],
+                    'license': package.get('license') or 'NO LICENSE DECLARED',
+                    'repository': package.get('repository') or package.get('homepage') or '',
+                    'workspace': 'gpui',
+                })
+        repository = package.get('repository') or package.get('homepage') or ''
+        gpui_rows.append(package_row(
             package['name'], package['version'], package.get('license'), repository, refs, fallback
         ))
 
@@ -183,6 +217,10 @@ def main():
         f'Generated from `cargo metadata`; {len(rust_rows)} external packages.',
         f'{rust_fallbacks} Rust packages had no package-specific license file and use a generic fallback text.',
     ])
+    write_manifest(output / 'gpui-manifest.md', 'GPUI third-party packages', gpui_rows, [
+        f'Generated from `cargo metadata --manifest-path apps/bloom-gpui/Cargo.toml --locked`; {len(gpui_rows)} external packages.',
+        f'{gpui_fallbacks} GPUI packages had no package-specific license file and use a generic fallback text.',
+    ])
     write_manifest(output / 'dart-manifest.md', 'Dart third-party packages', dart_rows, [
         f'Resolved packages from the sidecar package configuration; {len(dart_rows)} external packages.',
         'License files are copied from each resolved package; no Dart package-specific fallback is used.',
@@ -190,16 +228,17 @@ def main():
     fallback_lines = [
         '# Fallback licenses',
         '',
-        'These Rust packages declare a license expression but ship no package-specific',
-        'license file. The generic text in this directory is a fallback, not a',
-        'package-specific copyright notice; review it before distribution.',
+        'These Rust packages from the root workspace and the separate GPUI workspace',
+        'declare a license expression but ship no package-specific license file.',
+        'The generic text in this directory is a fallback, not a package-specific',
+        'copyright notice; review it before distribution.',
         '',
-        '| Package | Version | License | Repository |',
-        '| --- | --- | --- | --- |',
+        '| Package | Version | License | Repository | Workspace |',
+        '| --- | --- | --- | --- | --- |',
     ]
     for row in fallback_rows:
         fallback_lines.append(
-            f"| {row['name']} | {row['version']} | {row['license']} | {row['repository']} |"
+            f"| {row['name']} | {row['version']} | {row['license']} | {row['repository']} | {row['workspace']} |"
         )
     (output / 'fallbacks' / 'README.md').write_text('\n'.join(fallback_lines) + '\n', encoding='utf-8')
     (output / 'fallbacks' / 'README.md').chmod(0o644)
@@ -207,18 +246,19 @@ def main():
 
 Generated by `scripts/generate-third-party-notices`. Do not edit by hand.
 
-- Rust: {len(rust_rows)} external packages, {bundle.license_counts['rust']} unique notice files copied.
+- Root Rust: {len(rust_rows)} external packages, {bundle.license_counts['rust']} unique notice files copied, {rust_fallbacks} packages using fallback texts.
+- GPUI: {len(gpui_rows)} external packages, {bundle.license_counts['gpui']} unique notice files copied, {gpui_fallbacks} packages using fallback texts.
 - Dart: {len(dart_rows)} external packages, {bundle.license_counts['dart']} unique notice files copied.
-- Fallbacks: {rust_fallbacks} Rust packages use `fallbacks/` because no
-  package-specific license file was present; their list is in
-  `fallbacks/README.md`. Dart packages without a license file are marked
-  `NO FILE` in their manifest.
+- Fallbacks: {rust_fallbacks + gpui_fallbacks} Rust packages across the root and GPUI
+  workspaces use `fallbacks/` because no package-specific license file was
+  present; their list is in `fallbacks/README.md`. Dart packages without a
+  license file are marked `NO FILE` in their manifest.
 
 The manifests list every package with its version, declared license, repository
 and the notice files included here. `licenses/` is deduplicated by content.
-`fallbacks/` contains generic MIT, Apache-2.0 and MPL-2.0 texts; a fallback is
-not a substitute for a package-specific copyright notice and must be reviewed
-before distribution.
+`fallbacks/` contains generic MIT, Apache-2.0, MPL-2.0 and CC0-1.0 texts; a
+fallback is not a substitute for a package-specific copyright notice and must
+be reviewed before distribution.
 
 The external OpenBubbles engine is not included. Its licensing and ABI range are
 separate release blockers. No legal advice is provided by this bundle.
@@ -226,9 +266,10 @@ separate release blockers. No legal advice is provided by this bundle.
     (output / 'README.md').write_text(readme, encoding='utf-8')
     (output / 'README.md').chmod(0o644)
     print(f'generated {output}')
-    print(f'rust={len(rust_rows)} dart={len(dart_rows)} '
-          f'rust_notices={bundle.license_counts["rust"]} dart_notices={bundle.license_counts["dart"]} '
-          f'rust_fallbacks={rust_fallbacks}')
+    print(f'rust={len(rust_rows)} gpui={len(gpui_rows)} dart={len(dart_rows)} '
+          f'rust_notices={bundle.license_counts["rust"]} gpui_notices={bundle.license_counts["gpui"]} '
+          f'dart_notices={bundle.license_counts["dart"]} '
+          f'rust_fallbacks={rust_fallbacks} gpui_fallbacks={gpui_fallbacks}')
 
 
 if __name__ == '__main__':

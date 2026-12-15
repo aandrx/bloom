@@ -1,10 +1,13 @@
 # Standalone packaging plan
 
-Status: design with phase 1 implemented. `bloom --doctor` is accepted; phases 2 to 4 remain unimplemented. Nothing here bundles the engine or claims Cargo alone is sufficient.
+Status: design with phase 1 implemented. `bloom --doctor` is accepted; phases 2 to 4 remain unimplemented. Optional GPUI packaging additions are implemented while the GPUI client remains unsupported pending step 3 validation. Nothing here bundles the engine or claims Cargo alone is sufficient.
 
 ## What an install must provide today
 
 - Three Rust binaries: `bloom`, `bloom-tui`, `bloomd` (`README.md:62-68`).
+- An optional fourth binary, `bloom-gpui`, only when the operator opts in with
+  `scripts/stage-prefix --with-gui` or installs it explicitly. It is not required
+  and the GPUI client is not a supported client.
 - A Dart runtime and an owned sidecar script that has run `dart pub get` (`README.md:23-35`, `ext/bloom-engine-sidecar/README.md:30-34`).
 - An existing OpenBubbles registration and its engine library, plus the state directory (`apps/bloomd/src/config.rs:55-77`).
 - Environment or discovery for `BLOOM_ENGINE_STATE`, `BLOOM_ENGINE_LIBRARY`, and `BLOOM_ENGINE_SCRIPT`; `BLOOM_DART_EXECUTABLE` is optional with fallbacks (`config.rs:93-170`).
@@ -25,6 +28,7 @@ One canonical prefix layout, resolved from the running executable:
 <prefix>/bin/bloom
 <prefix>/bin/bloom-tui
 <prefix>/bin/bloomd
+<prefix>/bin/bloom-gpui                         (optional opt-in, unsupported)
 <prefix>/share/bloom/engine/bloom_engine.dart   (optional owned payload)
 ```
 
@@ -74,6 +78,44 @@ Evidence: command lines, doctor output, exit codes, process lists before and aft
 Observed mismatch: the TUI client and launcher resolved `BLOOM_SOCKET_PATH`, then `BLOOM_SOCKET`, then the runtime default, while the daemon read only `BLOOM_SOCKET_PATH`. Setting only `BLOOM_SOCKET` pointed the client at a socket the daemon never binds.
 
 Decision: one resolver in `bloom_ipc`, used by the daemon, launcher, and TUI. Precedence is `BLOOM_SOCKET_PATH`, then `BLOOM_SOCKET`, then `default_socket_path()`. Blank or whitespace-only values are treated as unset, which matches how the daemon already behaved. The daemon gaining the alias is the only intended behaviour change. The doctor now uses a source-aware form of the same resolver: `bloom_ipc` returns the path plus which input won (`BLOOM_SOCKET_PATH`, the legacy `BLOOM_SOCKET`, or the runtime default), and the doctor prints that source. Duplicate parsing in the launcher is removed, so a doctor socket line can no longer describe a path the daemon would not bind.
+
+### Optional GPUI packaging additions (implemented, client unsupported)
+
+`apps/bloom-gpui` remains a separate Cargo workspace. The opt-in packaging path
+now covers it without changing the default three-binary terminal installation:
+
+- `scripts/bloom` accepts `--gui` combined with the default `--release` or with
+  `--debug`. It builds `apps/bloom-gpui` in the same profile, copies its binary
+  to `target/<profile>/bloom-gpui` beside the launcher, and execs
+  `target/<profile>/bloom --gui` with the existing environment, `.env`, Dart and
+  socket behavior. Duplicate, incompatible (including `--demo --gui`) and extra
+  arguments are rejected with usage and exit 2.
+- `scripts/stage-prefix` accepts `--with-gui`. With it, `bloom-gpui` must be
+  present in `--bin-dir` and is staged to `<prefix>/bin/bloom-gpui` with mode
+  `0755` and a manifest digest. Without the flag the layout, manifest and refusal
+  rules are unchanged, and dry-run output and usage errors cover the option.
+- `bloom --doctor` adds an optional `companion bloom-gpui` check through the
+  existing sibling-then-`PATH` companion lookup. Present reports `ok`; absent
+  reports a non-required `warn` and leaves exit status 0 with no `FAIL` line.
+  Required `bloom-tui` and `bloomd` failures remain unchanged.
+- `README.md` and `apps/bloom-gpui/README.md` document the checkout wrapper,
+  installed build/place path, X11/Wayland build and runtime requirements, and
+  that the client remains unsupported pending `docs/gpui-validation.md`.
+
+Verified work record: synthetic tests only, with stub cargo, target binaries,
+companions and daemon sockets; no live daemon, engine, registration, real
+account or GPUI window was used. `cargo test -p bloom-tui --test launcher` passed
+10 tests; `cargo test -p bloom-tui` passed 484 tests; workspace strict Clippy,
+formatting and `cargo build -p bloom-tui` passed; `sh -n scripts/bloom` passed;
+`scripts/test-staging.py` passed 20 tests including the staged-prefix doctor
+smoke with `--with-gui` present, absent-optional warning, and required `bloomd`
+removal failure; `scripts/test-launcher-e2e.py` passed 29 tests including the
+wrapper `--gui` release/debug stub flows and option refusals. CI coverage (the
+separate `gpui` workflow job) and third-party notice generation (712 GPUI
+packages, 390 notice files, 56 fallbacks including CC0-1.0) are now implemented
+and tested; legal/licensing review of the expanded bundle and a real
+staged-install smoke remain open, and the GPUI client stays unsupported until
+step 3 validation closes.
 
 ## B-4c release paperwork
 

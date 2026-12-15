@@ -237,6 +237,60 @@ class StagingTests(unittest.TestCase):
         self.assertIn('sidecar source tree', result.stderr)
         self.assertFalse(self.prefix.exists())
 
+    def add_fake_gui(self):
+        path = self.bin / 'bloom-gpui'
+        path.write_text('#!/bin/sh\n# fake bloom-gpui\necho bloom-gpui\n')
+        path.chmod(0o755)
+
+    def test_missing_gui_binary_refused_with_with_gui(self):
+        result = self.run_script('--bin-dir', str(self.bin),
+                                 '--prefix', str(self.prefix), '--with-gui')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('missing binary', result.stderr)
+        self.assertIn('bloom-gpui', result.stderr)
+        self.assertFalse(self.prefix.exists())
+
+    def test_with_gui_stages_fourth_binary_layout_mode_and_manifest(self):
+        self.add_fake_gui()
+        result = self.run_script('--bin-dir', str(self.bin),
+                                 '--prefix', str(self.prefix), '--with-gui')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ('bloom', 'bloom-tui', 'bloomd', 'bloom-gpui'):
+            staged = self.prefix / 'bin' / name
+            self.assertTrue(staged.is_file())
+            self.assert_mode(staged)
+            self.assertEqual(staged.read_bytes(), (self.bin / name).read_bytes())
+        manifest = self.manifest()
+        entries = {entry['path']: entry for entry in manifest['entries']}
+        self.assertEqual(
+            sorted(entries),
+            ['LICENSE', 'bin/bloom', 'bin/bloom-gpui', 'bin/bloom-tui',
+             'bin/bloomd', 'share/bloom/third-party-notices/README.md',
+             'share/bloom/third-party-notices/licenses/example-LICENSE'])
+        gui_entry = entries['bin/bloom-gpui']
+        self.assertEqual(gui_entry['mode'], 0o755)
+        self.assertEqual(
+            gui_entry['sha256'],
+            hashlib.sha256((self.prefix / 'bin/bloom-gpui').read_bytes()).hexdigest())
+
+    def test_dry_run_with_gui_lists_the_fourth_binary(self):
+        self.add_fake_gui()
+        result = self.run_script('--bin-dir', str(self.bin),
+                                 '--prefix', str(self.prefix),
+                                 '--with-gui', '--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.prefix.exists())
+        self.assertIn('would copy bin/bloom-gpui (mode 755)', result.stdout)
+        self.assertIn('nothing written', result.stdout)
+
+    def test_dry_run_with_gui_still_refuses_missing_gui(self):
+        result = self.run_script('--bin-dir', str(self.bin),
+                                 '--prefix', str(self.prefix),
+                                 '--with-gui', '--dry-run')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('bloom-gpui', result.stderr)
+        self.assertFalse(self.prefix.exists())
+
     def test_manifest_contains_no_absolute_or_home_paths(self):
         self.make_sidecar()
         result = self.run_script('--bin-dir', str(self.bin),
@@ -321,23 +375,24 @@ class StagingTests(unittest.TestCase):
         (bin_dir / 'bloom').chmod(0o755)
         env, marker, store, socket, cwd = self.make_doctor_root(smoke)
         # Companions are marker-writing fakes: `--doctor` must only stat them.
-        for name in ('bloom-tui', 'bloomd'):
+        for name in ('bloom-tui', 'bloomd', 'bloom-gpui'):
             self.write_companion(bin_dir / name, marker)
         prefix = smoke / 'prefix'
         staged = self.run_script('--bin-dir', str(bin_dir),
                                  '--prefix', str(prefix),
-                                 '--with-sidecar')
+                                 '--with-sidecar', '--with-gui')
         self.assertEqual(staged.returncode, 0, staged.stderr)
         executable = prefix / 'bin' / 'bloom'
         self.assertEqual(executable.read_bytes(), launcher.read_bytes())
         sidecar = prefix / 'share' / 'bloom' / 'engine' / 'bin' / 'bloom_engine.dart'
         self.assertTrue(sidecar.is_file())
+        self.assertTrue((prefix / 'bin' / 'bloom-gpui').is_file())
         # Two identical runs prove the smoke is repeatable and leaves no state.
         for _ in range(2):
             result = self.run_doctor(executable, env, cwd)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertNotIn('FAIL', result.stdout)
-            for name in ('bloom-tui', 'bloomd'):
+            for name in ('bloom-tui', 'bloomd', 'bloom-gpui'):
                 self.assertIn(f'ok   companion {name}: '
                               f'{prefix / "bin" / name} (next to the launcher)',
                               result.stdout)
@@ -354,6 +409,24 @@ class StagingTests(unittest.TestCase):
             self.assertFalse(store.exists(), 'doctor created the store')
             self.assertFalse(store.parent.exists(), 'doctor created the store dir')
             self.assertFalse(socket.exists(), 'doctor created the socket')
+
+        # The GUI companion is optional: absent is a warning, exit stays 0.
+        (prefix / 'bin' / 'bloom-gpui').unlink()
+        optional_missing = self.run_doctor(executable, env, cwd)
+        self.assertEqual(optional_missing.returncode, 0,
+                         optional_missing.stdout + optional_missing.stderr)
+        self.assertNotIn('FAIL', optional_missing.stdout)
+        self.assertIn('warn companion bloom-gpui: not found', optional_missing.stdout)
+        self.assertIn(f'ok   companion bloom-tui: '
+                      f'{prefix / "bin" / "bloom-tui"} (next to the launcher)',
+                      optional_missing.stdout)
+        self.assertIn(f'ok   companion bloomd: '
+                      f'{prefix / "bin" / "bloomd"} (next to the launcher)',
+                      optional_missing.stdout)
+        self.assertFalse(marker.exists(),
+                         'a companion or the Dart fixture was executed')
+        self.assertFalse(store.exists(), 'doctor created the store')
+        self.assertFalse(socket.exists(), 'doctor created the socket')
 
         (prefix / 'bin' / 'bloomd').unlink()
         failed = self.run_doctor(executable, env, cwd)
@@ -372,6 +445,10 @@ class StagingTests(unittest.TestCase):
              '--unknown'),
             ('--bin-dir', str(self.bin), '--prefix', str(self.prefix),
              '--dry-run', '--force'),
+            ('--bin-dir', str(self.bin), '--prefix', str(self.prefix),
+             '--with-gui', '--with-gui'),
+            ('--bin-dir', str(self.bin), '--prefix', str(self.prefix),
+             '--with-gui', 'extra'),
         ]
         for args in cases:
             with self.subTest(args=args):
