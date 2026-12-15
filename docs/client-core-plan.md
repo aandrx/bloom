@@ -1,6 +1,6 @@
 # Client core extraction (GPUI step 1)
 
-**Status: step 1 A-C and step 2 D, E and F have landed; G is next. All TUI synthetic and actual-PTY gates pass on the current tree.** This is step 1 of the windowed-client route in
+**Status: step 1 A-C and step 2 D-G have landed; step 3 is next. All TUI synthetic and actual-PTY gates and the GPUI workspace gates pass on the current tree.** This is step 1 of the windowed-client route in
 [gpui-surface.md](gpui-surface.md). The sections below are written as issues,
 ready to post to the tracker; GitHub access was unavailable from the session
 that wrote them.
@@ -116,7 +116,7 @@ Order: **D and F can run concurrently; E needs D; G needs E and F.**
 - [x] D: send-attempt state machine in the core
 - [x] E: wire `App` to the outbox (after D)
 - [x] F: GPUI client skeleton (concurrent with D)
-- [ ] G: GPUI sending and launcher flag (after E and F)
+- [x] G: GPUI sending and launcher flag (after E and F)
 
 ### D: send-attempt state machine in the core
 
@@ -159,7 +159,7 @@ Sends through the outbox with the same recipient ownership, readiness gating,
 blocked-chat refusal and uncertainty wording as the TUI; an opt-in
 `bloom --gui` launch path. Then step 3.
 
-### Result (D, E and F)
+### Result (D, E, F and G)
 
 D landed as `crates/bloom-client/src/outbox.rs` with the single `pub mod outbox;`
 line in `lib.rs`. It defines renderer-neutral `SendFailure`, `SendFeedback`,
@@ -197,6 +197,26 @@ all-target tests (946 passed, 2 ignored), Tokyo-timezone TUI (475) and client
 rebuilt `bloom-tui`, and all synthetic/actual-PTY suites: stateful fake daemon
 69, input 16, messaging 8, reading 26, launcher 20. No live engine or account
 was used.
+
+G extended `apps/bloom-gpui` with existing-conversation text sending through
+`Outbox<ConversationId, SendOrigin>`, per-conversation drafts, readiness,
+session, read-only and scoped blocked-chat gating with the TUI's refusal and
+uncertainty wording, explicit recovery without automatic retry, live message
+updates, and an editable composer. It added 21 GPUI tests (32 total: 24 library,
+2 binary, 6 synthetic fake-daemon integration tests). The opt-in
+`bloom --gui` launcher path starts or reuses the daemon, locates `bloom-gpui`
+next to `bloom` or on PATH, passes the explicit `--socket` argument, forwards
+termination and stops only an owned daemon; launcher tests grew to 9 Rust
+integration tests and 26 actual-binary E2E tests. No live engine or account was
+used. The GUI window has build and headless fixture coverage, not manual IME,
+selection, presented-frame or accessibility validation, which remain step 3.
+
+Final integrated-tree gates: workspace all-target tests (952 passed, 2
+ignored), Tokyo-timezone TUI (481) and client (80) tests, strict workspace
+Clippy, formatting, source guard, dependency tree, rebuilt `bloom-tui`, the GPUI
+workspace check/test/32 tests/Clippy/formatting/build, and the five
+synthetic/actual-PTY suites (69 stateful fake daemon, 16 input, 8 messaging, 26
+reading, 26 launcher).
 
 ## Step 3 (before calling the GPUI client supported)
 

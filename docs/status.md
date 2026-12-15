@@ -35,7 +35,7 @@
 | Composition/reading | Debounced durable drafts in the daemon's encrypted store through IPC v7: exact-owner restore, bounded retention, delete on send/cancel, and uncertainty after an unsettled quit. Undo remains session-only; local unread counts cover only loaded messages with a saved marker; markers have no automatic expiry; no attachment content search |
 | Packaging/platforms | Linux/OpenBubbles Flatpak is the documented setup; not a standalone Cargo-only or Windows distribution |
 | Accessibility | Keyboard/grapheme/monochrome/light-theme coverage, not broad terminal/font/screen-reader validation |
-| Future GUI/transport | Step 1 renderer-neutral `bloom-client` core and step 2 D/E/F landed, including the read-only `apps/bloom-gpui` skeleton in a separate Cargo workspace; G (GPUI sending and `bloom --gui`) remains, see [client-core plan](client-core-plan.md); the GPUI client is not yet supported; independent registration blocked at Gate 0; Matrix remains an excluded proof |
+| Future GUI/transport | Step 1 renderer-neutral `bloom-client` core and step 2 D-G landed: the TUI is wired to the core outbox, `apps/bloom-gpui` (separate Cargo workspace) sends existing-conversation text through the outbox with readiness/blocked-chat gating and uncertainty wording, and `bloom --gui` is an opt-in launcher path; step 3 GUI validation remains and the GPUI client is not yet supported, see [client-core plan](client-core-plan.md); independent registration blocked at Gate 0; Matrix remains an excluded proof |
 
 ## Evidence
 
