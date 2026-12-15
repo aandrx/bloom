@@ -1,6 +1,6 @@
 # Client core extraction (GPUI step 1)
 
-**Status: step 1 A-C is code complete, and step 2 D and F have landed; E is next, then G. Step 1's actual-PTY suites still need a fresh run.** This is step 1 of the windowed-client route in
+**Status: step 1 A-C and step 2 D, E and F have landed; G is next. All TUI synthetic and actual-PTY gates pass on the current tree.** This is step 1 of the windowed-client route in
 [gpui-surface.md](gpui-surface.md). The sections below are written as issues,
 ready to post to the tracker; GitHub access was unavailable from the session
 that wrote them.
@@ -114,7 +114,7 @@ wrappers; no behaviour change; the epic gates pass.
 Order: **D and F can run concurrently; E needs D; G needs E and F.**
 
 - [x] D: send-attempt state machine in the core
-- [ ] E: wire `App` to the outbox (after D)
+- [x] E: wire `App` to the outbox (after D)
 - [x] F: GPUI client skeleton (concurrent with D)
 - [ ] G: GPUI sending and launcher flag (after E and F)
 
@@ -159,7 +159,7 @@ Sends through the outbox with the same recipient ownership, readiness gating,
 blocked-chat refusal and uncertainty wording as the TUI; an opt-in
 `bloom --gui` launch path. Then step 3.
 
-### Result (D and F)
+### Result (D, E and F)
 
 D landed as `crates/bloom-client/src/outbox.rs` with the single `pub mod outbox;`
 line in `lib.rs`. It defines renderer-neutral `SendFailure`, `SendFeedback`,
@@ -179,11 +179,24 @@ a disabled composer. Its 11 tests cover argument parsing, model conversion,
 bridge failure, and a synthetic `scripts/stateful-fake-daemon.py` load using an
 isolated temporary socket and store; the fixture store is asserted unchanged.
 
-Verified on the integrated tree: workspace all-target tests, Tokyo-timezone TUI
-and client tests, strict workspace Clippy, formatting, source guard, and
-`cargo tree -p bloom-client -e normal` (no terminal or GUI dependencies); plus
-GPUI workspace check, 11 tests, strict Clippy, formatting and build. Actual-PTY
-suites for this step still need to run with E's send-path verification.
+Verified on the integrated tree for D and F: workspace all-target tests,
+Tokyo-timezone TUI and client tests, strict workspace Clippy, formatting, source
+guard, and `cargo tree -p bloom-client -e normal` (no terminal or GUI
+dependencies); plus GPUI workspace check, 11 tests, strict Clippy, formatting
+and build.
+
+E wired `App` to `Outbox<DraftOwner, Focus>`, moved `SendFailure`,
+`SendFeedback` and `SendPhase` to the core re-exports, kept TUI aliases for the
+generic recovery and start-navigation records, and replaced the duplicate
+feedback, recovery, parked and deferred-send fields with `App.outbox`. Only
+`app.rs`, `main.rs`, the send-state accessors in `composer_feedback` (`ui.rs`)
+and the measured send-state test lines changed. `App::handle_key` and the shell
+behaviour remain unchanged. Verified on the integrated tree: workspace
+all-target tests (946 passed, 2 ignored), Tokyo-timezone TUI (475) and client
+(80) tests, strict workspace Clippy, formatting, source guard, dependency tree,
+rebuilt `bloom-tui`, and all synthetic/actual-PTY suites: stateful fake daemon
+69, input 16, messaging 8, reading 26, launcher 20. No live engine or account
+was used.
 
 ## Step 3 (before calling the GPUI client supported)
 
