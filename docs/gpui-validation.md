@@ -21,9 +21,9 @@ real daemon.
 | Gate | Result | Boundary |
 | --- | --- | --- |
 | Presented-frame timing | Blocked | GPUI 0.2.2 exposes no presented-frame callback or compositor presentation timestamp. |
-| Manual IME and selection validation | Not validated | No input method service or input-injection tool is available in this session; code paths exist but manual platform validation did not happen. |
+| Manual IME and selection validation | Not validated manually; synthetic editor tests added | No input method service or input-injection tool is available in this session; seven EditorState selection/marked-text tests now cover the logic, but manual platform validation did not happen. |
 | Accessibility | Blocked | GPUI 0.2.2 has no accessibility/AT-SPI implementation or API; the running app did not appear in the AT-SPI registry. |
-| Comparison against `design/previews/gpui-*.png` | Performed; thread and home/search follow-ups landed | Desktop/mobile thread, home/landing and local conversation search states now follow the preview structure; folder grouping, new chat, custom background picker and exact artwork remain absent. |
+| Comparison against `design/previews/gpui-*.png` | Performed; thread, home/search and grouping follow-ups landed | Desktop/mobile thread, home/landing, local conversation search and collapsible Group/Direct rail sections now follow the preview structure; exact Friends/Family/Studio folder names, new chat, custom background picker and exact artwork remain absent. |
 | Packaging review | Performed; follow-up landed | Install/wrapper/doctor/staging, CI and third-party notices now cover GPUI; legal/licensing review remains open and the client remains unsupported. |
 
 ## Actual capture and preview comparison
@@ -127,9 +127,29 @@ A second preview-parity pass on `apps/bloom-gpui/src/main.rs` adds:
   library, 7 binary, 6 synthetic fake-daemon integration), strict Clippy,
   formatting and build.
 
-Still absent from the preview comparison: folder grouping/collapse counts (the
-daemon model has no folder metadata), a new-chat control, the custom background
-picker and exact preview artwork/illustration. Those remain open preview gaps.
+### Follow-up: rail grouping and editor logic tests (2026-12-15)
+
+Rail grouping and synthetic editor coverage were added without inventing data:
+
+- `ConversationItem` now carries `ConversationCategory` derived from the
+  domain's `ConversationKind`. The desktop rail renders collapsible `GROUPS` and
+  `DIRECT MESSAGES` sections with counts and chevrons (default expanded, both
+  sections present after load even when empty); collapsing only hides rows and
+  leaves model order and selection intact. Mobile keeps the horizontal strip
+  with compact `Groups`/`Direct` header chips and counts. Search result
+  subtitles show `Groups · preview` or `Direct · preview`.
+- Seven `EditorState` unit tests cover cursor movement, shift and reversed
+  selection, select-all/replace selection, marked-text replacement and unmark,
+  UTF-16 conversion for multibyte/astral text, char-boundary clamping and
+  whole-scalar backspace/delete. These are synthetic logic tests only; manual
+  platform IME validation is still unavailable and remains a step 3 blocker.
+- GPUI workspace gates pass with 47 tests (25 library, 16 binary, 6 synthetic
+  fake-daemon integration), strict Clippy, formatting and build.
+
+Still absent from the preview comparison: the exact illustrative
+Friends/Family/Studio folder names (the daemon exposes only direct/group kinds),
+a new-chat control, the custom background picker and exact preview
+artwork/illustration. Those remain open preview gaps.
 
 ## Presented-frame timing
 
@@ -171,10 +191,11 @@ This session had no input method environment: no `ibus`, `fcitx` or `fcitx5`
 binary or process, no `IM_MODULE`/`XMODIFIERS` settings, no
 `ydotool`/`dotool`/`wtype`/`xdotool`, and `/dev/uinput` is root-only with no
 passwordless sudo. Manual IME composition, marked-text commits/cancellation
-and interactive selection behaviour were therefore not exercised. A human
+and interactive selection behaviour were therefore not exercised. Seven
+`EditorState` unit tests now verify the in-memory selection, marked-text and
+UTF-16 range logic, but they do not establish platform IME behaviour. A human
 Wayland session with a configured input method and keyboard/mouse input is
-required before this gate can pass; synthetic tests would not establish
-platform IME behaviour.
+required before this gate can pass.
 
 ## Accessibility
 

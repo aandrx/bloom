@@ -7,13 +7,55 @@
 
 use bloom_client::daemon::{ConnectionState, Snapshot};
 use bloom_domain::{
-    Conversation, ConversationId, DeliveryState, Handle, Message, MessagePart, Timestamp,
+    Conversation, ConversationId, ConversationKind, DeliveryState, Handle, Message, MessagePart,
+    Timestamp,
 };
 use std::collections::HashMap;
+
+/// The domain exposes only direct and group conversations, not user folders.
+/// Rail sections and search labels use this metadata without inventing names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConversationCategory {
+    Group,
+    Direct,
+}
+
+impl ConversationCategory {
+    pub const ALL: [Self; 2] = [Self::Group, Self::Direct];
+
+    pub fn from_domain(kind: &ConversationKind) -> Self {
+        match kind {
+            ConversationKind::Group => Self::Group,
+            ConversationKind::Direct => Self::Direct,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Group => 0,
+            Self::Direct => 1,
+        }
+    }
+
+    pub fn section_label(self) -> &'static str {
+        match self {
+            Self::Group => "Groups",
+            Self::Direct => "Direct messages",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Group => "Groups",
+            Self::Direct => "Direct",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversationItem {
     pub id: ConversationId,
+    pub kind: ConversationCategory,
     pub title: String,
     pub preview: String,
     pub time: String,
@@ -196,6 +238,7 @@ pub fn conversation_title(conversation: &Conversation) -> String {
 pub fn conversation_item(conversation: &Conversation) -> ConversationItem {
     ConversationItem {
         id: conversation.id.clone(),
+        kind: ConversationCategory::from_domain(&conversation.kind),
         title: conversation_title(conversation),
         preview: conversation.preview.clone().unwrap_or_default(),
         time: time_label(conversation.last_message_at),
@@ -330,10 +373,14 @@ mod tests {
     }
 
     fn conversation(value: &str, title: &str) -> Conversation {
+        conversation_with_kind(value, title, ConversationKind::Direct)
+    }
+
+    fn conversation_with_kind(value: &str, title: &str, kind: ConversationKind) -> Conversation {
         Conversation {
             id: ConversationId::new(transport(), value).unwrap(),
             remote_id: format!("iMessage;-;{value}"),
-            kind: ConversationKind::Direct,
+            kind,
             title: Some(title.to_string()),
             participants: vec![
                 Participant {
@@ -443,6 +490,7 @@ mod tests {
 
         assert_eq!(model.conversations.len(), 2);
         assert_eq!(model.conversations[0].title, "Alice");
+        assert_eq!(model.conversations[0].kind, ConversationCategory::Direct);
         assert_eq!(model.conversations[0].preview, "preview for Alice");
         assert_eq!(model.selected, Some(visible));
         assert_eq!(model.visible_title.as_deref(), Some("Alice"));
@@ -457,6 +505,29 @@ mod tests {
         assert_eq!(model.transcript[0].reactions, vec!["like x2"]);
         assert!(!model.transcript[0].outgoing);
         assert_eq!(model.transcript[0].delivery, "delivered");
+    }
+
+    #[test]
+    fn conversation_category_preserves_domain_kind_and_labels() {
+        let direct = conversation("alice@example.invalid", "Alice");
+        let group = conversation_with_kind(
+            "weekend@example.invalid",
+            "Weekend crew",
+            ConversationKind::Group,
+        );
+        assert_eq!(
+            conversation_item(&direct).kind,
+            ConversationCategory::Direct
+        );
+        assert_eq!(
+            conversation_item(&direct).kind.section_label(),
+            "Direct messages"
+        );
+        assert_eq!(conversation_item(&direct).kind.short_label(), "Direct");
+        assert_eq!(conversation_item(&group).kind, ConversationCategory::Group);
+        assert_eq!(conversation_item(&group).kind.section_label(), "Groups");
+        assert_eq!(conversation_item(&group).kind.short_label(), "Groups");
+        assert_eq!(conversation_item(&group).title, "Weekend crew");
     }
 
     #[test]

@@ -227,15 +227,17 @@ comparison against `design/previews/gpui-*.png`, and packaging review. See
 - [ ] Presented-frame timing: blocked by GPUI 0.2.2 lacking a presented-frame
       callback or compositor presentation timestamp; only frame pacing and
       pre-present callbacks exist.
-- [ ] Manual IME and selection validation: not run; this session has no input
-      method service or input-injection tool. Composer code and synthetic tests
-      exist, but platform behaviour is unverified.
+- [ ] Manual IME and selection validation: not run manually; this session has
+      no input method service or input-injection tool. Seven `EditorState`
+      selection/marked-text/UTF-16 tests now cover the synthetic logic, but
+      platform behaviour remains unverified.
 - [ ] Accessibility: blocked because GPUI 0.2.2 has no accessibility/AT-SPI API
       or semantics, and the running app did not appear in the AT-SPI registry.
 - [ ] Comparison against `design/previews/gpui-*.png`: performed with synthetic
       captures; follow-ups now match the desktop/mobile thread structure,
       palette, avatars, centered transcript, floating composer, home/landing
-      scene and local conversation search/empty state. Folder grouping, a
+      scene, local conversation search/empty state, and collapsible Group/Direct
+      rail sections with counts. Exact Friends/Family/Studio folder names, a
       new-chat control, the custom background picker and exact artwork remain
       absent, so parity is not complete.
 - [x] Packaging review and follow-up: performed; optional GPUI wrapper

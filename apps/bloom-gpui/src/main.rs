@@ -13,7 +13,7 @@ use bloom_client::outbox::SendPhase;
 use bloom_domain::ConversationId;
 use bloom_gpui::args::{parse_args, usage, Launch};
 use bloom_gpui::bridge::{Bridge, BridgeCommand, BridgeUpdate};
-use bloom_gpui::model::{ConversationItem, MessageItem};
+use bloom_gpui::model::{ConversationCategory, ConversationItem, MessageItem};
 use bloom_gpui::send::UNCERTAIN_NOTICE;
 use bloom_gpui::state::ClientState;
 use futures::channel::mpsc::UnboundedSender;
@@ -215,6 +215,7 @@ struct BloomGpuiView {
     show_home: bool,
     search_query: String,
     search_selected: usize,
+    collapsed_sections: [bool; 2],
 }
 
 impl BloomGpuiView {
@@ -232,7 +233,18 @@ impl BloomGpuiView {
             show_home: false,
             search_query: String::new(),
             search_selected: 0,
+            collapsed_sections: [false; 2],
         }
+    }
+
+    fn section_expanded(&self, category: ConversationCategory) -> bool {
+        !self.collapsed_sections[category.index()]
+    }
+
+    fn toggle_section(&mut self, category: ConversationCategory, cx: &mut Context<Self>) {
+        let index = category.index();
+        self.collapsed_sections[index] = !self.collapsed_sections[index];
+        cx.notify();
     }
 
     fn toggle_theme(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -607,6 +619,7 @@ impl BloomGpuiView {
                 .id("conversation-strip")
                 .flex()
                 .flex_row()
+                .items_center()
                 .gap_2()
                 .px(px(12.))
                 .pb(px(10.))
@@ -636,23 +649,63 @@ impl BloomGpuiView {
                         "No conversations"
                     }),
             );
-        }
-        for (index, conversation) in self.state.model.conversations.iter().enumerate() {
-            let selected = self.state.model.selected.as_ref() == Some(&conversation.id);
-            let id = conversation.id.clone();
-            let on_click = cx.listener(
-                move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                    this.select_conversation(id.clone(), cx);
-                },
-            );
-            rows = rows.child(conversation_row(
-                conversation,
-                index,
-                selected,
-                p,
-                mobile,
-                on_click,
-            ));
+        } else {
+            // Once conversations load, both honest domain sections are always
+            // present, including empty ones with a zero count. Collapsing only
+            // hides rows here: model order and selection never change.
+            for category in ConversationCategory::ALL {
+                let entries = section_entries(&self.state.model.conversations, category);
+                let expanded = self.section_expanded(category);
+                let on_toggle = cx.listener(
+                    move |this: &mut Self,
+                          _: &ClickEvent,
+                          _: &mut Window,
+                          cx: &mut Context<Self>| {
+                        this.toggle_section(category, cx);
+                    },
+                );
+                rows = rows.child(section_header(
+                    category,
+                    entries.len(),
+                    expanded,
+                    p,
+                    mobile,
+                    on_toggle,
+                ));
+                if expanded {
+                    if entries.is_empty() {
+                        rows = rows.child(
+                            div()
+                                .flex_none()
+                                .px_3()
+                                .py_1()
+                                .text_xs()
+                                .text_color(rgb(p.muted))
+                                .child("No conversations"),
+                        );
+                    }
+                    for (index, conversation) in entries {
+                        let selected = self.state.model.selected.as_ref() == Some(&conversation.id);
+                        let id = conversation.id.clone();
+                        let on_click = cx.listener(
+                            move |this: &mut Self,
+                                  _: &ClickEvent,
+                                  _: &mut Window,
+                                  cx: &mut Context<Self>| {
+                                this.select_conversation(id.clone(), cx);
+                            },
+                        );
+                        rows = rows.child(conversation_row(
+                            conversation,
+                            index,
+                            selected,
+                            p,
+                            mobile,
+                            on_click,
+                        ));
+                    }
+                }
+            }
         }
 
         let theme_toggle = div()
@@ -1014,7 +1067,7 @@ impl BloomGpuiView {
                     (
                         conversation.id.clone(),
                         conversation.title.clone(),
-                        conversation.preview.clone(),
+                        search_result_subtitle(conversation),
                     )
                 })
                 .collect();
@@ -1126,7 +1179,7 @@ impl BloomGpuiView {
                 );
             } else {
                 let mut list = container.flex().flex_col().gap_1();
-                for (index, (id, title, preview)) in matches.into_iter().enumerate() {
+                for (index, (id, title, subtitle)) in matches.into_iter().enumerate() {
                     let selected = index == selected_index;
                     let click_id = id.clone();
                     let on_click = cx.listener(
@@ -1175,7 +1228,7 @@ impl BloomGpuiView {
                                     .truncate()
                                     .text_xs()
                                     .text_color(rgb(p.muted))
-                                    .child(preview),
+                                    .child(subtitle),
                             ),
                     );
                 }
@@ -1420,6 +1473,90 @@ fn matching_conversations<'a>(
                 || conversation.preview.to_lowercase().contains(&query)
         })
         .collect()
+}
+
+fn search_result_subtitle(conversation: &ConversationItem) -> String {
+    if conversation.preview.trim().is_empty() {
+        conversation.kind.short_label().to_string()
+    } else {
+        format!(
+            "{} · {}",
+            conversation.kind.short_label(),
+            conversation.preview
+        )
+    }
+}
+
+fn section_entries(
+    conversations: &[ConversationItem],
+    category: ConversationCategory,
+) -> Vec<(usize, &ConversationItem)> {
+    conversations
+        .iter()
+        .enumerate()
+        .filter(|(_, conversation)| conversation.kind == category)
+        .collect()
+}
+
+fn section_header(
+    category: ConversationCategory,
+    count: usize,
+    expanded: bool,
+    p: &Palette,
+    mobile: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let label = if mobile {
+        category.short_label().to_string()
+    } else {
+        category.section_label().to_uppercase()
+    };
+    let chevron = if expanded { "⌄" } else { "›" };
+    let header = div()
+        .id(("section-toggle", category.index() * 2 + usize::from(mobile)))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(10.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(if mobile { p.text } else { p.muted }))
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(10.))
+                .text_color(rgb(p.muted))
+                .child(count.to_string()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(10.))
+                .text_color(rgb(p.subtle))
+                .child(chevron),
+        );
+    if mobile {
+        header
+            .flex_none()
+            .rounded_full()
+            .bg(rgb(p.button_bg))
+            .border_1()
+            .border_color(rgb(p.border))
+    } else {
+        header.w_full()
+    }
 }
 
 fn selected_result_index(selected: usize, len: usize) -> Option<usize> {
@@ -2336,15 +2473,25 @@ mod tests {
         assert_eq!(initials("  "), "?");
     }
 
-    fn conversation(value: &str, title: &str, preview: &str) -> ConversationItem {
+    fn conversation_with_kind(
+        value: &str,
+        title: &str,
+        preview: &str,
+        kind: ConversationCategory,
+    ) -> ConversationItem {
         ConversationItem {
             id: ConversationId::new(bloom_domain::TransportId::new("test").unwrap(), value)
                 .unwrap(),
+            kind,
             title: title.to_string(),
             preview: preview.to_string(),
             time: "10:18".to_string(),
             participant_count: 2,
         }
+    }
+
+    fn conversation(value: &str, title: &str, preview: &str) -> ConversationItem {
+        conversation_with_kind(value, title, preview, ConversationCategory::Direct)
     }
 
     #[test]
@@ -2418,5 +2565,248 @@ mod tests {
         assert_eq!(editor_target_text(true, "tide", "draft for alice"), "tide");
         assert_eq!(editor_target_text(true, "", "draft for alice"), "");
         assert_eq!(editor_target_text(false, "", ""), "");
+    }
+
+    #[test]
+    fn section_entries_keep_model_order_and_domain_grouping() {
+        let mixed = vec![
+            conversation_with_kind(
+                "weekend@example.invalid",
+                "Weekend crew",
+                "preview",
+                ConversationCategory::Group,
+            ),
+            conversation_with_kind(
+                "jules@example.invalid",
+                "Jules Lee",
+                "preview",
+                ConversationCategory::Direct,
+            ),
+            conversation_with_kind(
+                "sunday@example.invalid",
+                "Sunday table",
+                "preview",
+                ConversationCategory::Group,
+            ),
+        ];
+        let groups = section_entries(&mixed, ConversationCategory::Group);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|(index, conversation)| (*index, conversation.title.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(0, "Weekend crew"), (2, "Sunday table")]
+        );
+        let directs = section_entries(&mixed, ConversationCategory::Direct);
+        assert_eq!(
+            directs
+                .iter()
+                .map(|(index, conversation)| (*index, conversation.title.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(1, "Jules Lee")]
+        );
+        let empty: Vec<ConversationItem> = Vec::new();
+        assert!(section_entries(&empty, ConversationCategory::Group).is_empty());
+        assert!(section_entries(&empty, ConversationCategory::Direct).is_empty());
+    }
+
+    #[test]
+    fn search_result_subtitles_show_domain_kind_without_folders() {
+        let group = conversation_with_kind(
+            "weekend@example.invalid",
+            "Weekend crew",
+            "Maya: I'll check the tide times tonight",
+            ConversationCategory::Group,
+        );
+        let direct = conversation(
+            "jules@example.invalid",
+            "Jules Lee",
+            "A quiet table by the window",
+        );
+        let no_preview = conversation("empty@example.invalid", "Empty", "   ");
+        assert_eq!(
+            search_result_subtitle(&group),
+            "Groups · Maya: I'll check the tide times tonight"
+        );
+        assert_eq!(
+            search_result_subtitle(&direct),
+            "Direct · A quiet table by the window"
+        );
+        assert_eq!(search_result_subtitle(&no_preview), "Direct");
+    }
+
+    fn editor_state(content: &str) -> EditorState {
+        let cursor = content.len();
+        EditorState {
+            content: content.to_string(),
+            selected_range: cursor..cursor,
+            selection_reversed: false,
+            marked_range: None,
+        }
+    }
+
+    #[test]
+    fn editor_cursor_movement_respects_char_boundaries() {
+        let mut state = editor_state("aé😀b");
+        assert_eq!(state.cursor_offset(), 8);
+        state.home();
+        assert_eq!(state.cursor_offset(), 0);
+        state.right();
+        assert_eq!(state.cursor_offset(), 1);
+        state.right();
+        assert_eq!(state.cursor_offset(), 3);
+        state.right();
+        assert_eq!(state.cursor_offset(), 7);
+        state.left();
+        assert_eq!(state.cursor_offset(), 3);
+        state.end();
+        assert_eq!(state.cursor_offset(), 8);
+        state.left();
+        assert_eq!(state.cursor_offset(), 7);
+    }
+
+    #[test]
+    fn editor_selection_extends_and_reverses() {
+        let mut state = editor_state("abcdef");
+        state.move_to(2);
+        state.select_to(state.next_boundary(state.cursor_offset()));
+        assert_eq!(state.selected_range, 2..3);
+        assert_eq!(state.cursor_offset(), 3);
+        assert!(!state.selection_reversed);
+        state.select_to(state.next_boundary(state.cursor_offset()));
+        assert_eq!(state.selected_range, 2..4);
+        state.left();
+        assert_eq!(state.selected_range, 2..2);
+        assert_eq!(state.cursor_offset(), 2);
+
+        state.move_to(4);
+        state.select_to(state.previous_boundary(state.cursor_offset()));
+        assert_eq!(state.selected_range, 3..4);
+        assert!(state.selection_reversed);
+        assert_eq!(state.cursor_offset(), 3);
+        state.select_to(state.previous_boundary(state.cursor_offset()));
+        assert_eq!(state.selected_range, 2..4);
+        assert!(state.selection_reversed);
+        state.select_to(5);
+        assert_eq!(state.selected_range, 4..5);
+        assert!(!state.selection_reversed);
+        assert_eq!(state.cursor_offset(), 5);
+    }
+
+    #[test]
+    fn editor_select_all_and_replace_selected_range() {
+        let mut state = editor_state("aé😀b");
+        state.select_all();
+        assert_eq!(state.selected_range, 0..8);
+        assert_eq!(state.cursor_offset(), 8);
+        assert!(!state.selection_reversed);
+        state.replace_text(None, "X");
+        assert_eq!(state.content, "X");
+        assert_eq!(state.selected_range, 1..1);
+        assert_eq!(state.marked_range, None);
+
+        let mut state = editor_state("hello world");
+        state.move_to(0);
+        state.select_to(5);
+        assert_eq!(state.selected_range, 0..5);
+        state.replace_text(None, "hi");
+        assert_eq!(state.content, "hi world");
+        assert_eq!(state.cursor_offset(), 2);
+        state.replace_text(Some(3..8), "there");
+        assert_eq!(state.content, "hi there");
+        assert_eq!(state.cursor_offset(), 8);
+        assert_eq!(state.marked_range, None);
+    }
+
+    #[test]
+    fn editor_marked_text_replacement_and_unmark() {
+        let mut state = editor_state("ab");
+        state.move_to(1);
+        state.replace_and_mark(None, "é", Some(1..1));
+        assert_eq!(state.content, "aéb");
+        assert_eq!(state.marked_range, Some(1..3));
+        assert_eq!(state.selected_range, 3..3);
+
+        state.replace_and_mark(None, "è", Some(1..1));
+        assert_eq!(state.content, "aèb");
+        assert_eq!(state.marked_range, Some(1..3));
+        assert_eq!(state.selected_range, 3..3);
+
+        state.replace_text(None, "è");
+        assert_eq!(state.content, "aèb");
+        assert_eq!(state.marked_range, None);
+        assert_eq!(state.selected_range, 3..3);
+
+        state.replace_and_mark(Some(0..1), "😀", Some(2..2));
+        assert_eq!(state.content, "😀èb");
+        assert_eq!(state.marked_range, Some(0..4));
+        assert_eq!(state.selected_range, 4..4);
+        state.unmark();
+        assert_eq!(state.marked_range, None);
+        assert_eq!(state.content, "😀èb");
+        assert_eq!(state.selected_range, 4..4);
+
+        let mut cleared = editor_state("");
+        cleared.replace_and_mark(None, "あ", Some(0..1));
+        assert!(cleared.marked_range.is_some());
+        cleared.replace_and_mark(None, "", None);
+        assert_eq!(cleared.content, "");
+        assert_eq!(cleared.marked_range, None);
+        assert_eq!(cleared.selected_range, 0..0);
+    }
+
+    #[test]
+    fn editor_utf16_offset_and_range_conversion_handles_multibyte_and_astral() {
+        let state = editor_state("aé😀b");
+        assert_eq!(state.content.len(), 8);
+        assert_eq!(state.offset_to_utf16(0), 0);
+        assert_eq!(state.offset_to_utf16(1), 1);
+        assert_eq!(state.offset_to_utf16(3), 2);
+        assert_eq!(state.offset_to_utf16(7), 4);
+        assert_eq!(state.offset_to_utf16(8), 5);
+        assert_eq!(state.offset_to_utf16(99), 5);
+        assert_eq!(state.offset_from_utf16(0), 0);
+        assert_eq!(state.offset_from_utf16(1), 1);
+        assert_eq!(state.offset_from_utf16(2), 3);
+        assert_eq!(state.offset_from_utf16(3), 7);
+        assert_eq!(state.offset_from_utf16(4), 7);
+        assert_eq!(state.offset_from_utf16(5), 8);
+        assert_eq!(state.offset_from_utf16(99), 8);
+        assert_eq!(state.range_to_utf16(&(3..7)), 2..4);
+        assert_eq!(state.range_from_utf16(&(2..4)), 3..7);
+    }
+
+    #[test]
+    fn editor_mutators_clamp_to_char_boundaries() {
+        let mut state = editor_state("aé😀b");
+        state.move_to(2);
+        assert_eq!(state.cursor_offset(), 1);
+        state.select_to(5);
+        assert_eq!(state.selected_range, 1..3);
+        state.move_to(usize::MAX);
+        assert_eq!(state.cursor_offset(), 8);
+        state.replace_text(Some(2..999), "X");
+        assert_eq!(state.content, "aX");
+        assert_eq!(state.selected_range, 2..2);
+        assert_eq!(state.previous_boundary(usize::MAX), 1);
+        assert_eq!(state.next_boundary(usize::MAX), 2);
+
+        let deep = editor_state("é");
+        assert_eq!(deep.previous_boundary(1), 0);
+        assert_eq!(deep.next_boundary(0), 2);
+        assert_eq!(deep.next_boundary(usize::MAX), 2);
+        assert_eq!(deep.previous_boundary(0), 0);
+    }
+
+    #[test]
+    fn editor_backspace_and_delete_remove_whole_scalar_values() {
+        let mut state = editor_state("a😀b");
+        state.move_to(5);
+        state.backspace();
+        assert_eq!(state.content, "ab");
+        assert_eq!(state.selected_range, 1..1);
+        state.delete();
+        assert_eq!(state.content, "a");
+        assert_eq!(state.selected_range, 1..1);
     }
 }
