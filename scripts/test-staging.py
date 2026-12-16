@@ -12,9 +12,13 @@ import unittest
 
 SOURCE_SCRIPT = Path(__file__).resolve().parent / 'stage-prefix'
 # Opt-in: a prebuilt real launcher enables the staged-prefix `--doctor` smoke.
-# The staging unit tests above need no build and no launcher.
+# The staging unit tests above need no build and no launcher. A directory with
+# real bloom, bloom-tui, bloomd and bloom-gpui binaries additionally enables the
+# synthetic real-binary staging + doctor smoke below.
 LAUNCHER_ENV = 'BLOOM_STAGING_LAUNCHER'
 LAUNCHER = os.environ.get(LAUNCHER_ENV, '').strip()
+REAL_BIN_DIR_ENV = 'BLOOM_STAGING_BIN_DIR'
+REAL_BIN_DIR = os.environ.get(REAL_BIN_DIR_ENV, '').strip()
 
 
 class StagingTests(unittest.TestCase):
@@ -455,6 +459,153 @@ class StagingTests(unittest.TestCase):
                 result = self.run_script(*args)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertTrue(result.stderr.strip())
+
+
+def file_digest(path):
+    hasher = hashlib.sha256()
+    with path.open('rb') as handle:
+        for block in iter(lambda: handle.read(65536), b''):
+            hasher.update(block)
+    return hasher.hexdigest()
+
+
+class RealStagedPrefixSmokeTests(unittest.TestCase):
+    """Opt-in synthetic smoke using real built binaries and no engine start."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='bloom-real-stage-')
+        self.root = Path(self.temp.name)
+        self.prefix = self.root / 'prefix'
+        self.bin_dir = Path(REAL_BIN_DIR).expanduser().resolve()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_real_staged_prefix_manifest_and_doctor_smoke(self):
+        for name in ('bloom', 'bloom-tui', 'bloomd', 'bloom-gpui'):
+            path = self.bin_dir / name
+            self.assertTrue(path.is_file(), f'missing real binary: {path}')
+            self.assertTrue(os.access(path, os.X_OK), f'not executable: {path}')
+        clean_env = {key: value for key, value in os.environ.items()
+                     if key not in ('BLOOM_ENGINE_LIBRARY', 'BLOOM_ENGINE_SCRIPT')}
+        staged = subprocess.run(
+            [sys.executable, str(SOURCE_SCRIPT), '--bin-dir', str(self.bin_dir),
+             '--prefix', str(self.prefix), '--with-gui', '--with-sidecar'],
+            capture_output=True, text=True, env=clean_env)
+        self.assertEqual(staged.returncode, 0, staged.stderr)
+        manifest = json.loads((self.prefix / 'stage-manifest.json').read_text())
+        entries = {entry['path']: entry for entry in manifest['entries']}
+        for name in ('bloom', 'bloom-tui', 'bloomd', 'bloom-gpui'):
+            relative = f'bin/{name}'
+            staged_path = self.prefix / relative
+            self.assertTrue(staged_path.is_file(), relative)
+            self.assertEqual(staged_path.stat().st_mode & 0o777, 0o755, relative)
+            self.assertEqual(entries[relative]['mode'], 0o755)
+            expected = file_digest(self.bin_dir / name)
+            self.assertEqual(entries[relative]['sha256'], expected, relative)
+            self.assertEqual(file_digest(staged_path), expected, relative)
+        sidecar = self.prefix / 'share/bloom/engine/bin/bloom_engine.dart'
+        self.assertTrue(sidecar.is_file())
+        self.assertIn('share/bloom/engine/bin/bloom_engine.dart', entries)
+        self.assertIsNotNone(manifest['attribution'])
+        self.assertEqual(manifest['attribution']['tag'], 'v1.15.0+205')
+        self.assertFalse((self.prefix / 'share/bloom/engine/.dart_tool').exists())
+        self.assertFalse((self.prefix / 'share/bloom/engine/build').exists())
+        self.assertTrue((self.prefix / 'share/bloom/third-party-notices/README.md').is_file())
+
+        def walk(value):
+            if isinstance(value, dict):
+                for item in value.values():
+                    walk(item)
+            elif isinstance(value, list):
+                for item in value:
+                    walk(item)
+            elif isinstance(value, str):
+                self.assertFalse(value.startswith('/'), value)
+
+        walk(manifest)
+
+        env_root = self.root / 'env'
+        for name in ('home', 'data', 'state', 'config', 'runtime', 'path', 'cwd'):
+            directory = env_root / name
+            directory.mkdir(parents=True, exist_ok=True)
+            directory.chmod(0o700)
+        library = self.root / 'external/librust_lib_bluebubbles.so'
+        library.parent.mkdir(parents=True, exist_ok=True)
+        library.write_bytes(b'synthetic engine library fixture\n')
+        state = self.root / 'external/engine-state'
+        state.mkdir(parents=True, exist_ok=True)
+        state.chmod(0o700)
+        marker = self.root / 'executed-markers'
+        dart = self.root / 'external/dart'
+        dart.write_text(f'#!/bin/sh\nprintf "%s\\n" "$0" >> "{marker}"\n')
+        dart.chmod(0o755)
+        store = self.root / 'store/store.db'
+        socket = env_root / 'runtime/daemon.sock'
+        env = {
+            'HOME': str(env_root / 'home'),
+            'XDG_DATA_HOME': str(env_root / 'data'),
+            'XDG_STATE_HOME': str(env_root / 'state'),
+            'XDG_CONFIG_HOME': str(env_root / 'config'),
+            'XDG_RUNTIME_DIR': str(env_root / 'runtime'),
+            'PATH': str(env_root / 'path'),
+            'LC_ALL': 'C',
+            'TZ': 'UTC',
+            'BLOOM_ENGINE_LIBRARY': str(library),
+            'BLOOM_ENGINE_STATE': str(state),
+            'BLOOM_DART_EXECUTABLE': str(dart),
+            'BLOOM_STORE_PATH': str(store),
+            'BLOOM_SOCKET_PATH': str(socket),
+        }
+        executable = self.prefix / 'bin/bloom'
+        cwd = env_root / 'cwd'
+
+        def run_doctor():
+            return subprocess.run([str(executable), '--doctor'], capture_output=True,
+                                  text=True, env=env, cwd=str(cwd), timeout=120)
+
+        for _ in range(2):
+            result = run_doctor()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn('FAIL', result.stdout)
+            for name in ('bloom-tui', 'bloomd', 'bloom-gpui'):
+                self.assertIn(f'ok   companion {name}: '
+                              f'{self.prefix / "bin" / name} (next to the launcher)',
+                              result.stdout)
+            self.assertIn(f'ok   sidecar script: {sidecar} (installed prefix)',
+                          result.stdout)
+            self.assertIn('ok   engine library: ', result.stdout)
+            self.assertIn('ok   engine state: ', result.stdout)
+            self.assertIn('ok   dart executable: ', result.stdout)
+            self.assertIn(f'ok   socket path: {socket} (BLOOM_SOCKET_PATH)', result.stdout)
+            self.assertIn('ok   store path: ', result.stdout)
+            self.assertFalse(marker.exists(), 'doctor executed a companion or Dart fixture')
+            self.assertFalse(store.exists(), 'doctor created the store')
+            self.assertFalse(store.parent.exists(), 'doctor created the store dir')
+            self.assertFalse(socket.exists(), 'doctor created the socket')
+
+        (self.prefix / 'bin/bloom-gpui').unlink()
+        optional_missing = run_doctor()
+        self.assertEqual(optional_missing.returncode, 0,
+                         optional_missing.stdout + optional_missing.stderr)
+        self.assertNotIn('FAIL', optional_missing.stdout)
+        self.assertIn('warn companion bloom-gpui: not found', optional_missing.stdout)
+        self.assertFalse(marker.exists())
+        self.assertFalse(store.exists())
+        self.assertFalse(socket.exists())
+
+        (self.prefix / 'bin/bloomd').unlink()
+        failed = run_doctor()
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertIn('FAIL companion bloomd: not found', failed.stdout)
+        self.assertFalse(marker.exists())
+        self.assertFalse(store.exists())
+        self.assertFalse(socket.exists())
+
+    test_real_staged_prefix_manifest_and_doctor_smoke = unittest.skipUnless(
+        REAL_BIN_DIR,
+        f'{REAL_BIN_DIR_ENV} is not set; skipping real-binary staged-prefix smoke',
+    )(test_real_staged_prefix_manifest_and_doctor_smoke)
 
 
 if __name__ == '__main__':

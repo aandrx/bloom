@@ -273,8 +273,12 @@ comparison against `design/previews/gpui-*.png`, and packaging review. See
       (`scripts/bloom --gui`), `stage-prefix --with-gui`, optional
       `bloom --doctor` check, README/packaging plan updates, a separate CI
       `gpui` job and a regenerated 712-package GPUI notice manifest are
-      implemented and verified synthetically. Legal/licensing review of the
-      expanded bundle and a real staged-install smoke remain open before
+      implemented and verified synthetically. A synthetic staged-prefix smoke
+      with all four real built binaries now passes (manifest/modes/digests,
+      staged doctor checks, optional `bloom-gpui` warn, required `bloomd`
+      failure, and a staged `bloom-gpui --socket` headless launch against the
+      synthetic daemon). Legal/licensing review of the expanded bundle and any
+      live engine/registration staged-install smoke remain open before
       distribution.
 
 The step 3 gates are not accepted yet; keep the TUI supported and do not call

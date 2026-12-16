@@ -24,7 +24,7 @@ real daemon.
 | Manual IME and selection validation | Not validated manually; synthetic editor tests added | No input method service or input-injection tool is available in this session; seven EditorState selection/marked-text tests now cover the logic, but manual platform validation did not happen. |
 | Accessibility | Blocked for platform semantics; app-level contrast added | GPUI 0.2.2 has no AT-SPI/accessibility API and the running app did not appear in the AT-SPI registry; a High contrast theme and `NO_COLOR` startup were added with tested contrast ratios. |
 | Comparison against `design/previews/gpui-*.png` | Performed; thread, home/search, grouping, background and new-conversation follow-ups landed | Desktop/mobile thread, home/landing, local search, collapsible Group/Direct sections, a two-step New chat recipient/body flow with actual daemon `start_conversation` sending (synthetic tests only) and custom background picker/drop now follow the preview structure; exact Friends/Family/Studio folder names and exact artwork remain absent. |
-| Packaging review | Performed; follow-up landed | Install/wrapper/doctor/staging, CI and third-party notices now cover GPUI; legal/licensing review remains open and the client remains unsupported. |
+| Packaging review | Performed; follow-up and synthetic staged-prefix smoke landed | Install/wrapper/doctor/staging, CI, third-party notices and a temporary real-binary staged-prefix smoke now cover GPUI; legal/licensing review and a live engine/registration staged smoke remain open and the client remains unsupported. |
 
 ## Actual capture and preview comparison
 
@@ -418,14 +418,37 @@ Verified on the integrated tree: workspace all-target tests (955 passed, 2
 ignored), Tokyo-timezone TUI (484) and client (80) tests, strict workspace
 Clippy, formatting, source guard, dependency tree, `sh -n scripts/bloom`, YAML
 parsing of the workflow, `scripts/test-third-party-notices.py` (485 Rust, 712
-GPUI, 52 Dart), `scripts/test-staging.py` with the staged doctor smoke (20
-tests), `scripts/test-launcher-e2e.py` (29 tests), and the GPUI workspace
-format/check/test (32)/Clippy/build gates. No live daemon, engine, account,
-registration or real GPUI launch against a live socket was used; the wrapper
-flows are covered with synthetic stub cargo/target processes. Legal/licensing
-review of the expanded notice bundle and an actual distribution smoke remain
-open. The other step 3 blockers above are unchanged, so the GPUI client stays
-unsupported.
+GPUI, 52 Dart), `scripts/test-staging.py` (21 tests; 2 opt-in smokes skipped
+without their environment), `scripts/test-launcher-e2e.py` (29 tests), and the
+GPUI workspace format/check/test (32)/Clippy/build gates. No live daemon,
+engine, account, registration or real GPUI launch against a live socket was
+used; the wrapper flows are covered with synthetic stub cargo/target processes.
+Legal/licensing review of the expanded notice bundle and an actual
+distribution smoke remain open. The other step 3 blockers above are unchanged,
+so the GPUI client stays unsupported.
+
+### Follow-up: synthetic staged-prefix smoke (2026-12-15, verified)
+
+- `scripts/test-staging.py` gained an opt-in `BLOOM_STAGING_BIN_DIR` smoke that
+  stages all four real build outputs with `--with-gui --with-sidecar` into a
+  fresh temporary prefix. It verifies the fourth-binary path, mode `0755`,
+  SHA-256 against build outputs, installed sidecar script/attribution, notice
+  bundle presence, absence of `.dart_tool`/`build` artifacts and absolute
+  manifest paths. It runs the real staged `bloom --doctor` twice with private
+  synthetic engine/Dart fixtures: all companion checks including `bloom-gpui`
+  pass, `bloom-gpui` absence remains a non-required `warn`, `bloomd` absence
+  fails, and no companion, Dart fixture, store or socket is created/executed.
+- A separate staged `bloom-gpui --socket` launch against
+  `scripts/stateful-fake-daemon.py` in an isolated headless Sway session mapped
+  the window title `Bloom · Weekend crew`, rendered a non-black 1600x1000
+  frame, exited on SIGTERM, and left the synthetic store byte-identical. No
+  staged daemon, engine, registration or live socket was started.
+- Gates: `python3 scripts/test-staging.py` (21 tests; 2 skipped without opt-in
+  environment), and with `TMPDIR=/var/tmp BLOOM_STAGING_BIN_DIR=<dir with all
+  four real binaries> BLOOM_STAGING_LAUNCHER=<debug bloom>` all 21 pass. This
+  closes the synthetic staged-prefix verification portion only; legal/licensing
+  review, live engine/registration smoke and remaining step 3 blockers stay
+  open, so the GPUI client remains unsupported.
 
 ## Exit condition for calling the GPUI client supported
 
@@ -444,8 +467,9 @@ resolve or explicitly accept each blocker:
    revise the accepted design scope; the desktop/mobile thread surface, home,
    search, background controls, grouping and two-step new-chat flow are now
    implemented synthetically.
-5. Finish the legal/licensing review of the expanded GPUI notice bundle and
-   run a real staged-install smoke with the optional fourth binary (packaging,
-   CI and notice generation code is now implemented).
+5. Finish the legal/licensing review of the expanded GPUI notice bundle; the
+   synthetic staged-prefix smoke with all four real binaries now passes, while
+   any live engine/registration staged-install smoke remains an explicit owner
+   decision (packaging, CI and notice generation code is implemented).
 
 The terminal client remains the supported client while these remain open.
