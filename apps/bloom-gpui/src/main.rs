@@ -6,8 +6,9 @@
 //! recipient-ownership and uncertainty rules. It never saves daemon drafts,
 //! opens attachments, or falls back to a default socket path.
 
+use std::fs;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bloom_client::outbox::SendPhase;
 use bloom_domain::ConversationId;
@@ -18,12 +19,13 @@ use bloom_gpui::send::UNCERTAIN_NOTICE;
 use bloom_gpui::state::ClientState;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
-    actions, div, fill, list, point, prelude::*, px, relative, rgb, rgba, size, App, Application,
-    Bounds, ClickEvent, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId, KeyBinding,
-    LayoutId, ListAlignment, ListState, MouseButton, MouseDownEvent, PaintQuad, Pixels, Point,
-    Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WindowBounds, WindowOptions,
+    actions, div, fill, img, linear_color_stop, linear_gradient, list, point, prelude::*, px,
+    relative, rgb, rgba, size, App, Application, Bounds, ClickEvent, Context, CursorStyle, Element,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, ExternalPaths, FocusHandle,
+    Focusable, GlobalElementId, Img, InspectorElementId, KeyBinding, LayoutId, ListAlignment,
+    ListState, MouseButton, MouseDownEvent, ObjectFit, PaintQuad, Pixels, Point, Render,
+    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WindowBounds,
+    WindowOptions,
 };
 
 const WINDOW_WIDTH: f32 = 1200.0;
@@ -35,6 +37,8 @@ const RAIL_WIDTH: f32 = 245.0;
 const THREAD_MAX_WIDTH: f32 = 736.0;
 const MOBILE_CARD_WIDTH: f32 = 158.0;
 const TRANSCRIPT_LIST_OVERDRAW: f32 = 320.0;
+const MAX_BACKGROUND_LABEL_CHARS: usize = 32;
+const MAX_BACKGROUND_STATUS_CHARS: usize = 96;
 
 actions!(
     bloom_gpui,
@@ -110,6 +114,8 @@ struct Palette {
     glow_cyan: u32,
     glow_lavender: u32,
     ridge: u32,
+    background_overlay_top: u32,
+    background_overlay_bottom: u32,
 }
 
 fn palette(theme: Theme) -> Palette {
@@ -142,6 +148,8 @@ fn palette(theme: Theme) -> Palette {
             glow_cyan: 0x89dceb18,
             glow_lavender: 0xb4befe14,
             ridge: 0x202539aa,
+            background_overlay_top: 0x11111bb8,
+            background_overlay_bottom: 0x11111bf5,
         },
         Theme::Light => Palette {
             window_bg: 0xf4f5fa,
@@ -171,6 +179,8 @@ fn palette(theme: Theme) -> Palette {
             glow_cyan: 0x17929912,
             glow_lavender: 0x5b5fc712,
             ridge: 0xdfe3f2aa,
+            background_overlay_top: 0xf7f8fcb3,
+            background_overlay_bottom: 0xf7f8fcf7,
         },
     }
 }
@@ -202,6 +212,55 @@ impl LayoutMode {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BackgroundStatus {
+    message: String,
+    is_error: bool,
+}
+
+impl BackgroundStatus {
+    fn info(message: impl Into<String>) -> Self {
+        Self {
+            message: bounded_status_text(&message.into()),
+            is_error: false,
+        }
+    }
+
+    fn error(message: impl Into<String>) -> Self {
+        Self {
+            message: bounded_status_text(&message.into()),
+            is_error: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackgroundPathError {
+    Missing,
+    NotFile,
+    UnsupportedFormat,
+    Unreadable,
+}
+
+impl BackgroundPathError {
+    fn message(self) -> &'static str {
+        match self {
+            BackgroundPathError::Missing => "Image file not found.",
+            BackgroundPathError::NotFile => "Choose an image file, not a folder.",
+            BackgroundPathError::UnsupportedFormat => "Unsupported image format.",
+            BackgroundPathError::Unreadable => "Image file is not readable.",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BackgroundChooserOutcome {
+    Selected(PathBuf),
+    Cancelled,
+    Unavailable,
+    Failed,
+}
+
 struct BloomGpuiView {
     state: ClientState,
     theme: Theme,
@@ -216,6 +275,9 @@ struct BloomGpuiView {
     search_query: String,
     search_selected: usize,
     collapsed_sections: [bool; 2],
+    custom_background: Option<PathBuf>,
+    background_status: Option<BackgroundStatus>,
+    background_chooser_pending: bool,
 }
 
 impl BloomGpuiView {
@@ -234,6 +296,9 @@ impl BloomGpuiView {
             search_query: String::new(),
             search_selected: 0,
             collapsed_sections: [false; 2],
+            custom_background: None,
+            background_status: None,
+            background_chooser_pending: false,
         }
     }
 
@@ -356,6 +421,99 @@ impl BloomGpuiView {
             cx.notify();
         } else {
             self.open_home(window, cx);
+        }
+    }
+
+    fn new_chat_clicked(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_home {
+            self.focus_handle.focus(window);
+            cx.notify();
+        } else {
+            self.open_home(window, cx);
+        }
+    }
+
+    fn apply_background_path(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        match validate_background_path(path) {
+            Ok(validated) => {
+                let label = bounded_background_label(&validated, MAX_BACKGROUND_LABEL_CHARS);
+                self.custom_background = Some(validated);
+                self.background_status = Some(BackgroundStatus::info(format!(
+                    "Background set from {label}."
+                )));
+                cx.notify();
+                true
+            }
+            Err(error) => {
+                self.background_status = Some(BackgroundStatus::error(error.message()));
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn pick_background(&mut self, cx: &mut Context<Self>) {
+        if self.background_chooser_pending {
+            return;
+        }
+        self.background_chooser_pending = true;
+        self.background_status = Some(BackgroundStatus::info("Opening image chooser..."));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move { run_background_chooser() })
+                .await;
+            this.update(cx, |view, cx| {
+                view.background_chooser_pending = false;
+                match outcome {
+                    BackgroundChooserOutcome::Selected(path) => {
+                        view.apply_background_path(&path, cx);
+                    }
+                    BackgroundChooserOutcome::Cancelled => {
+                        view.background_status = None;
+                        cx.notify();
+                    }
+                    BackgroundChooserOutcome::Unavailable => {
+                        view.background_status = Some(BackgroundStatus::info(
+                            "No chooser found. Drag an image file onto the window.",
+                        ));
+                        cx.notify();
+                    }
+                    BackgroundChooserOutcome::Failed => {
+                        view.background_status = Some(BackgroundStatus::error(
+                            "Could not open chooser. Drag an image file onto the window.",
+                        ));
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn background_clicked(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pick_background(cx);
+    }
+
+    fn reset_background_clicked(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.custom_background = None;
+        self.background_status = Some(BackgroundStatus::info("Original background restored."));
+        cx.notify();
+    }
+
+    fn background_dropped(
+        &mut self,
+        paths: &ExternalPaths,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = paths.paths();
+        if paths.len() == 1 {
+            self.apply_background_path(&paths[0], cx);
+        } else {
+            self.background_status = Some(BackgroundStatus::error("Drop a single image file."));
+            cx.notify();
         }
     }
 
@@ -539,7 +697,8 @@ impl Render for BloomGpuiView {
             .bg(rgb(p.window_bg))
             .text_color(rgb(p.text))
             .on_action(cx.listener(Self::toggle_home_action))
-            .on_action(cx.listener(Self::recover_action));
+            .on_action(cx.listener(Self::recover_action))
+            .on_drop::<ExternalPaths>(cx.listener(Self::background_dropped));
 
         if layout.is_mobile() {
             root.flex_col().child(rail).child(pane)
@@ -549,8 +708,8 @@ impl Render for BloomGpuiView {
     }
 }
 
-fn render_thread_background(p: &Palette) -> impl IntoElement {
-    div()
+fn render_thread_background(p: &Palette, custom_background: Option<&Path>) -> impl IntoElement {
+    let mut background = div()
         .absolute()
         .inset_0()
         .overflow_hidden()
@@ -590,7 +749,140 @@ fn render_thread_background(p: &Palette) -> impl IntoElement {
                 .size(px(460.))
                 .rounded_full()
                 .bg(rgba(p.glow_lavender)),
-        )
+        );
+    if let Some(path) = custom_background {
+        background = background
+            .child(
+                img(path.to_path_buf())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.0,
+                linear_color_stop(rgba(p.background_overlay_top), 0.0),
+                linear_color_stop(rgba(p.background_overlay_bottom), 1.0),
+            )));
+    }
+    background
+}
+
+fn normalize_background_extension(extension: &str) -> Option<&'static str> {
+    Img::extensions()
+        .iter()
+        .copied()
+        .find(|supported| supported.eq_ignore_ascii_case(extension))
+}
+
+fn supported_background_extension(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?;
+    normalize_background_extension(extension)
+}
+
+fn validate_background_path(path: &Path) -> Result<PathBuf, BackgroundPathError> {
+    let metadata = fs::metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            BackgroundPathError::Missing
+        } else {
+            BackgroundPathError::Unreadable
+        }
+    })?;
+    if !metadata.is_file() {
+        return Err(BackgroundPathError::NotFile);
+    }
+    if supported_background_extension(path).is_none() {
+        return Err(BackgroundPathError::UnsupportedFormat);
+    }
+    fs::File::open(path).map_err(|_| BackgroundPathError::Unreadable)?;
+    Ok(path.to_path_buf())
+}
+
+fn bounded_status_text(text: &str) -> String {
+    bounded_text(text, MAX_BACKGROUND_STATUS_CHARS)
+}
+
+fn bounded_background_label(path: &Path, max_chars: usize) -> String {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let label = bounded_text(&name, max_chars);
+    if label.is_empty() {
+        "image".to_string()
+    } else {
+        label
+    }
+}
+
+fn bounded_text(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let sanitized: String = text
+        .trim()
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    if sanitized.chars().count() <= max_chars {
+        return sanitized;
+    }
+    let mut shortened: String = sanitized.chars().take(max_chars).collect();
+    shortened.push_str("...");
+    shortened
+}
+
+#[cfg(target_os = "linux")]
+fn run_chooser_command(program: &str, args: &[&str]) -> BackgroundChooserOutcome {
+    match std::process::Command::new(program).args(args).output() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            BackgroundChooserOutcome::Unavailable
+        }
+        Err(_) => BackgroundChooserOutcome::Failed,
+        Ok(output) => {
+            if output.status.success() {
+                let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if selected.is_empty() {
+                    BackgroundChooserOutcome::Cancelled
+                } else {
+                    BackgroundChooserOutcome::Selected(PathBuf::from(selected))
+                }
+            } else if output.status.code() == Some(1) {
+                BackgroundChooserOutcome::Cancelled
+            } else {
+                BackgroundChooserOutcome::Failed
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_background_chooser() -> BackgroundChooserOutcome {
+    let zenity = run_chooser_command(
+        "zenity",
+        &["--file-selection", "--title=Choose a background image"],
+    );
+    match zenity {
+        BackgroundChooserOutcome::Selected(_) | BackgroundChooserOutcome::Cancelled => {
+            return zenity;
+        }
+        BackgroundChooserOutcome::Unavailable | BackgroundChooserOutcome::Failed => {}
+    }
+    match run_chooser_command("kdialog", &["--getopenfilename", "."]) {
+        BackgroundChooserOutcome::Unavailable => zenity,
+        outcome => outcome,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_background_chooser() -> BackgroundChooserOutcome {
+    BackgroundChooserOutcome::Unavailable
 }
 
 impl BloomGpuiView {
@@ -740,6 +1032,24 @@ impl BloomGpuiView {
             .on_click(cx.listener(Self::home_clicked))
             .child("Home");
 
+        let new_chat_control = div()
+            .id("new-chat")
+            .flex()
+            .items_center()
+            .justify_center()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(p.button_bg))
+            .border_1()
+            .border_color(rgb(p.border))
+            .text_size(px(14.))
+            .line_height(px(16.))
+            .text_color(rgb(p.text))
+            .cursor_pointer()
+            .on_click(cx.listener(Self::new_chat_clicked))
+            .child("+");
+
         let search_control = div()
             .id("rail-search")
             .flex()
@@ -768,6 +1078,63 @@ impl BloomGpuiView {
                     .child("Search"),
             )
             .child(div().text_color(rgb(p.subtle)).child("Ctrl K"));
+
+        let background_label = if self.background_chooser_pending {
+            "Choosing..."
+        } else {
+            "Background"
+        };
+        let background_control = div()
+            .id("background-picker")
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(p.button_bg))
+            .border_1()
+            .border_color(rgb(p.border))
+            .text_xs()
+            .text_color(rgb(if self.background_chooser_pending {
+                p.muted
+            } else {
+                p.text
+            }))
+            .cursor_pointer()
+            .on_click(cx.listener(Self::background_clicked))
+            .child(background_label);
+        let mut background_controls = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(background_control);
+        if self.custom_background.is_some() {
+            background_controls = background_controls.child(
+                div()
+                    .id("background-reset")
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(p.button_bg))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .text_xs()
+                    .text_color(rgb(p.text))
+                    .cursor_pointer()
+                    .on_click(cx.listener(Self::reset_background_clicked))
+                    .child("Reset"),
+            );
+        }
+        let mut background_section = div().flex().flex_col().gap_1().child(background_controls);
+        if let Some(status) = &self.background_status {
+            background_section = background_section.child(
+                div()
+                    .text_size(px(10.))
+                    .line_height(px(14.))
+                    .line_clamp(2)
+                    .text_color(rgb(if status.is_error { p.error } else { p.subtle }))
+                    .child(status.message.clone()),
+            );
+        }
 
         let mut rail = div().flex().flex_col().flex_none().bg(rgb(p.sidebar_bg));
         if mobile {
@@ -813,10 +1180,12 @@ impl BloomGpuiView {
                                 .gap_1()
                                 .flex_none()
                                 .child(home_control)
+                                .child(new_chat_control)
                                 .child(theme_toggle),
                         ),
                 )
                 .child(div().px(px(12.)).pb_2().child(search_control))
+                .child(div().px(px(12.)).pb_2().child(background_section))
                 .child(
                     div()
                         .px(px(12.))
@@ -861,6 +1230,7 @@ impl BloomGpuiView {
                                         .gap_1()
                                         .flex_none()
                                         .child(home_control)
+                                        .child(new_chat_control)
                                         .child(theme_toggle),
                                 ),
                         )
@@ -872,7 +1242,8 @@ impl BloomGpuiView {
                                 .truncate()
                                 .child(status_line),
                         )
-                        .child(search_control),
+                        .child(search_control)
+                        .child(background_section),
                 )
                 .child(
                     div()
@@ -1044,7 +1415,10 @@ impl BloomGpuiView {
             .min_h_0()
             .h_full()
             .bg(rgb(p.chat_bg))
-            .child(render_thread_background(p))
+            .child(render_thread_background(
+                p,
+                self.custom_background.as_deref(),
+            ))
             .child(header)
             .child(body)
             .child(self.render_composer(p, layout, cx))
@@ -1273,7 +1647,7 @@ impl BloomGpuiView {
                 div()
                     .text_xs()
                     .text_color(rgb(p.muted))
-                    .child("Search is local: it checks only the conversation titles and recent previews loaded in this window."),
+                    .child("Search is local: it checks only the conversation titles and recent previews loaded in this window. New chat opens this search view; sending stays in existing conversations."),
             )
             .child(div().pt_2().child(search))
             .child(results_area)
@@ -1289,7 +1663,10 @@ impl BloomGpuiView {
             .min_h_0()
             .h_full()
             .bg(rgb(p.chat_bg))
-            .child(render_thread_background(p))
+            .child(render_thread_background(
+                p,
+                self.custom_background.as_deref(),
+            ))
             .child(
                 div()
                     .relative()
@@ -2462,6 +2839,84 @@ mod tests {
         assert_eq!(dark.cyan, 0x89dceb);
         assert_ne!(dark.chat_bg, light.chat_bg);
         assert_ne!(dark.text, light.text);
+        assert_ne!(dark.background_overlay_top, light.background_overlay_top);
+    }
+
+    #[test]
+    fn background_extensions_follow_img_support_case_insensitively() {
+        assert_eq!(normalize_background_extension("png"), Some("png"));
+        assert_eq!(normalize_background_extension("PNG"), Some("png"));
+        assert_eq!(normalize_background_extension("JpEg"), Some("jpeg"));
+        assert_eq!(normalize_background_extension("svg"), Some("svg"));
+        assert_eq!(normalize_background_extension("txt"), None);
+        assert_eq!(normalize_background_extension(""), None);
+        assert_eq!(
+            supported_background_extension(Path::new("photo.PNG")),
+            Some("png")
+        );
+        assert_eq!(
+            supported_background_extension(Path::new("archive.tar.png")),
+            Some("png")
+        );
+        assert_eq!(supported_background_extension(Path::new("photo.exe")), None);
+        assert_eq!(supported_background_extension(Path::new("photo")), None);
+        for extension in Img::extensions() {
+            assert_eq!(normalize_background_extension(extension), Some(*extension));
+        }
+    }
+
+    #[test]
+    fn background_path_validation_accepts_only_existing_supported_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid = dir.path().join("weekend.PNG");
+        std::fs::write(&valid, b"synthetic fixture bytes").unwrap();
+        assert_eq!(validate_background_path(&valid), Ok(valid.clone()));
+
+        let missing = dir.path().join("missing.png");
+        assert_eq!(
+            validate_background_path(&missing),
+            Err(BackgroundPathError::Missing)
+        );
+
+        let unsupported = dir.path().join("notes.txt");
+        std::fs::write(&unsupported, b"synthetic fixture bytes").unwrap();
+        assert_eq!(
+            validate_background_path(&unsupported),
+            Err(BackgroundPathError::UnsupportedFormat)
+        );
+
+        let folder = dir.path().join("folder.png");
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(
+            validate_background_path(&folder),
+            Err(BackgroundPathError::NotFile)
+        );
+    }
+
+    #[test]
+    fn background_status_labels_use_bounded_file_names_without_paths() {
+        let label = bounded_background_label(
+            Path::new("/synthetic/private/album/Weekend photo.png"),
+            MAX_BACKGROUND_LABEL_CHARS,
+        );
+        assert_eq!(label, "Weekend photo.png");
+        assert!(!label.contains("synthetic"));
+        assert!(!label.contains("private"));
+
+        let long_name = format!("{}.png", "a".repeat(80));
+        let shortened = bounded_background_label(Path::new(&long_name), 12);
+        assert!(shortened.ends_with("..."));
+        assert!(shortened.chars().count() <= 15);
+
+        let unicode = bounded_background_label(Path::new("画像😀背景.png"), 3);
+        assert_eq!(unicode, "画像😀...");
+
+        assert_eq!(bounded_text("", 8), "");
+        assert_eq!(bounded_text("a\nb", 8), "a b");
+        assert!(
+            bounded_status_text(&"x".repeat(200)).chars().count()
+                <= MAX_BACKGROUND_STATUS_CHARS + 3
+        );
     }
 
     #[test]

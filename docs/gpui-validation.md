@@ -23,7 +23,7 @@ real daemon.
 | Presented-frame timing | Blocked | GPUI 0.2.2 exposes no presented-frame callback or compositor presentation timestamp. |
 | Manual IME and selection validation | Not validated manually; synthetic editor tests added | No input method service or input-injection tool is available in this session; seven EditorState selection/marked-text tests now cover the logic, but manual platform validation did not happen. |
 | Accessibility | Blocked | GPUI 0.2.2 has no accessibility/AT-SPI implementation or API; the running app did not appear in the AT-SPI registry. |
-| Comparison against `design/previews/gpui-*.png` | Performed; thread, home/search and grouping follow-ups landed | Desktop/mobile thread, home/landing, local conversation search and collapsible Group/Direct rail sections now follow the preview structure; exact Friends/Family/Studio folder names, new chat, custom background picker and exact artwork remain absent. |
+| Comparison against `design/previews/gpui-*.png` | Performed; thread, home/search, grouping and background follow-ups landed | Desktop/mobile thread, home/landing, local search, collapsible Group/Direct sections, new-chat control (opens home/search) and custom background picker/drop now follow the preview structure; exact Friends/Family/Studio folder names, actual new-conversation creation and exact artwork remain absent. |
 | Packaging review | Performed; follow-up landed | Install/wrapper/doctor/staging, CI and third-party notices now cover GPUI; legal/licensing review remains open and the client remains unsupported. |
 
 ## Actual capture and preview comparison
@@ -143,13 +143,37 @@ Rail grouping and synthetic editor coverage were added without inventing data:
   UTF-16 conversion for multibyte/astral text, char-boundary clamping and
   whole-scalar backspace/delete. These are synthetic logic tests only; manual
   platform IME validation is still unavailable and remains a step 3 blocker.
-- GPUI workspace gates pass with 47 tests (25 library, 16 binary, 6 synthetic
-  fake-daemon integration), strict Clippy, formatting and build.
+- GPUI workspace gates passed at this checkpoint with 47 tests (25 library, 16
+  binary, 6 synthetic fake-daemon integration), strict Clippy, formatting and
+  build.
+
+### Follow-up: custom background picker and new-chat control (2026-12-15)
+
+- Custom background support renders a chosen image behind the thread/home with
+  `img(path)` and `ObjectFit::Cover` plus a theme-aware readability overlay;
+  Reset restores the abstract background. The rail exposes `Background` and
+  conditional `Reset` controls.
+- The Linux chooser runs asynchronously via the GPUI background executor,
+  preferring `zenity --file-selection` and falling back to `kdialog`; cancel is
+  clean, missing choosers point to drag-and-drop, and selection requires an
+  existing readable regular file with an `Img::extensions()` format. Dropping
+  one image file onto the window via `ExternalPaths`/`on_drop` applies the same
+  validation; multiple or unsupported files show a bounded status. Status text
+  uses bounded file names, not absolute paths, and app code does not read image
+  bytes.
+- A compact `+` New chat control opens the existing home/search scene with the
+  search field focused, matching the mockup's new-chat behavior; actual
+  new-conversation creation/sending remains unimplemented (GPUI sending stays
+  existing-conversation only).
+- Synthetic niri captures of the rail controls and an applied synthetic custom
+  background were reviewed. GPUI workspace gates pass with 50 tests (25 library,
+  19 binary, 6 synthetic fake-daemon integration), strict Clippy, formatting
+  and build. No chooser or drag-drop was launched in tests.
 
 Still absent from the preview comparison: the exact illustrative
 Friends/Family/Studio folder names (the daemon exposes only direct/group kinds),
-a new-chat control, the custom background picker and exact preview
-artwork/illustration. Those remain open preview gaps.
+actual new-conversation creation, the exact preview artwork/illustration and
+interactive chooser/drop validation. Those remain open preview/validation gaps.
 
 ## Presented-frame timing
 

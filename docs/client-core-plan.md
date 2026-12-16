@@ -236,10 +236,11 @@ comparison against `design/previews/gpui-*.png`, and packaging review. See
 - [ ] Comparison against `design/previews/gpui-*.png`: performed with synthetic
       captures; follow-ups now match the desktop/mobile thread structure,
       palette, avatars, centered transcript, floating composer, home/landing
-      scene, local conversation search/empty state, and collapsible Group/Direct
-      rail sections with counts. Exact Friends/Family/Studio folder names, a
-      new-chat control, the custom background picker and exact artwork remain
-      absent, so parity is not complete.
+      scene, local conversation search/empty state, collapsible Group/Direct
+      rail sections with counts, a New chat control that opens home/search, and
+      a custom background picker/drop with reset. Exact
+      Friends/Family/Studio folder names, actual new-conversation creation and
+      exact artwork remain absent, so parity is not complete.
 - [x] Packaging review and follow-up: performed; optional GPUI wrapper
       (`scripts/bloom --gui`), `stage-prefix --with-gui`, optional
       `bloom --doctor` check, README/packaging plan updates, a separate CI
