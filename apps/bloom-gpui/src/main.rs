@@ -23,9 +23,9 @@ use gpui::{
     relative, rgb, rgba, size, App, Application, Bounds, ClickEvent, Context, CursorStyle, Element,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, ExternalPaths, FocusHandle,
     Focusable, GlobalElementId, Img, InspectorElementId, KeyBinding, LayoutId, ListAlignment,
-    ListState, MouseButton, MouseDownEvent, ObjectFit, PaintQuad, Pixels, Point, Render,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WindowBounds,
-    WindowOptions,
+    ListState, MouseButton, MouseDownEvent, ObjectFit, PaintQuad, PathPromptOptions, Pixels, Point,
+    Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WindowBounds, WindowOptions,
 };
 
 const WINDOW_WIDTH: f32 = 1200.0;
@@ -505,10 +505,24 @@ impl BloomGpuiView {
         self.background_chooser_pending = true;
         self.background_status = Some(BackgroundStatus::info("Opening image chooser..."));
         cx.notify();
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(SharedString::from("Choose background image")),
+        });
         cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_spawn(async move { run_background_chooser() })
-                .await;
+            let outcome = match prompt.await {
+                Ok(Ok(Some(paths))) if paths.len() == 1 => {
+                    BackgroundChooserOutcome::Selected(paths.into_iter().next().unwrap())
+                }
+                Ok(Ok(Some(_))) => BackgroundChooserOutcome::Failed,
+                Ok(Ok(None)) => BackgroundChooserOutcome::Cancelled,
+                Ok(Err(_)) | Err(_) => {
+                    cx.background_spawn(async move { run_background_chooser() })
+                        .await
+                }
+            };
             this.update(cx, |view, cx| {
                 view.background_chooser_pending = false;
                 match outcome {

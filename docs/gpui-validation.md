@@ -153,11 +153,12 @@ Rail grouping and synthetic editor coverage were added without inventing data:
   `img(path)` and `ObjectFit::Cover` plus a theme-aware readability overlay;
   Reset restores the abstract background. The rail exposes `Background` and
   conditional `Reset` controls.
-- The Linux chooser runs asynchronously via the GPUI background executor,
-  preferring `zenity --file-selection` and falling back to `kdialog`; cancel is
-  clean, missing choosers point to drag-and-drop, and selection requires an
-  existing readable regular file with an `Img::extensions()` format. Dropping
-  one image file onto the window via `ExternalPaths`/`on_drop` applies the same
+- The Linux chooser uses GPUI's native `prompt_for_paths` XDG portal picker
+  asynchronously, with `zenity --file-selection` then `kdialog` only as the
+  existing command fallback if the portal picker cannot open; cancel is clean,
+  missing choosers point to drag-and-drop, and selection requires an existing
+  readable regular file with an `Img::extensions()` format. Dropping one image
+  file onto the window via `ExternalPaths`/`on_drop` applies the same
   validation; multiple or unsupported files show a bounded status. Status text
   uses bounded file names, not absolute paths, and app code does not read image
   bytes.
