@@ -18,24 +18,23 @@ use bloom_gpui::send::UNCERTAIN_NOTICE;
 use bloom_gpui::state::ClientState;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
-    actions, div, fill, point, prelude::*, px, relative, rgb, rgba, size, uniform_list, App,
-    Application, Bounds, ClickEvent, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, PaintQuad, Pixels, Point, Render,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
-    UniformListScrollHandle, Window, WindowBounds, WindowOptions,
+    actions, div, fill, list, point, prelude::*, px, relative, rgb, rgba, size, App, Application,
+    Bounds, ClickEvent, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId, KeyBinding,
+    LayoutId, ListAlignment, ListState, MouseButton, MouseDownEvent, PaintQuad, Pixels, Point,
+    Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WindowBounds, WindowOptions,
 };
 
 const WINDOW_WIDTH: f32 = 1200.0;
 const WINDOW_HEIGHT: f32 = 780.0;
-const MIN_WIDTH: f32 = 480.0;
-const MIN_HEIGHT: f32 = 520.0;
-const CONVERSATIONS_WIDTH: f32 = 220.0;
-const NARROW_CONVERSATIONS_WIDTH: f32 = 160.0;
-const DETAILS_WIDTH: f32 = 260.0;
-// Fixed row height for the virtualized transcript, sized from the spike for
-// metadata, three body lines, attachment and reaction rows.
-const ROW_HEIGHT: f32 = 176.0;
+const MIN_WIDTH: f32 = 360.0;
+const MIN_HEIGHT: f32 = 480.0;
+const DESKTOP_BREAKPOINT: f32 = 768.0;
+const RAIL_WIDTH: f32 = 245.0;
+const THREAD_MAX_WIDTH: f32 = 736.0;
+const MOBILE_CARD_WIDTH: f32 = 158.0;
+const TRANSCRIPT_LIST_OVERDRAW: f32 = 320.0;
 
 actions!(
     bloom_gpui,
@@ -82,99 +81,118 @@ struct Palette {
     window_bg: u32,
     sidebar_bg: u32,
     chat_bg: u32,
-    details_bg: u32,
+    raised_bg: u32,
     border: u32,
     text: u32,
     muted: u32,
     subtle: u32,
-    bubble_incoming: u32,
-    bubble_outgoing: u32,
-    bubble_border_incoming: u32,
-    bubble_border_outgoing: u32,
+    accent: u32,
+    accent_text: u32,
+    blue: u32,
+    cyan: u32,
+    selected_bg: u32,
+    outgoing_bg: u32,
+    outgoing_border: u32,
     composer_bg: u32,
+    composer_border: u32,
     input_bg: u32,
     button_bg: u32,
-    accent: u32,
+    avatar_bg: u32,
+    avatar_text: u32,
     error: u32,
+    selection: u32,
+    glow_blue: u32,
+    glow_cyan: u32,
+    glow_lavender: u32,
+    ridge: u32,
 }
 
 fn palette(theme: Theme) -> Palette {
     match theme {
         Theme::Dark => Palette {
-            window_bg: 0x111318,
-            sidebar_bg: 0x171a21,
-            chat_bg: 0x14171d,
-            details_bg: 0x171a21,
-            border: 0x272c36,
-            text: 0xdfe3ea,
-            muted: 0x8992a3,
-            subtle: 0x6f7887,
-            bubble_incoming: 0x1d222b,
-            bubble_outgoing: 0x2b3a63,
-            bubble_border_incoming: 0x2b313d,
-            bubble_border_outgoing: 0x3a4d7d,
-            composer_bg: 0x14171d,
-            input_bg: 0x1d222b,
-            button_bg: 0x303a4f,
-            accent: 0x6d8dff,
-            error: 0xff9d9d,
+            window_bg: 0x11111b,
+            sidebar_bg: 0x181825,
+            chat_bg: 0x11111b,
+            raised_bg: 0x1e1e2e,
+            border: 0x313244,
+            text: 0xcdd6f4,
+            muted: 0x9399b2,
+            subtle: 0xa6adc8,
+            accent: 0xb4befe,
+            accent_text: 0x11111b,
+            blue: 0x89b4fa,
+            cyan: 0x89dceb,
+            selected_bg: 0xb4befe18,
+            outgoing_bg: 0x313244,
+            outgoing_border: 0xb4befe35,
+            composer_bg: 0x181825,
+            composer_border: 0xb4befe44,
+            input_bg: 0x1e1e2e,
+            button_bg: 0x313244,
+            avatar_bg: 0x45475a,
+            avatar_text: 0xf4f4fa,
+            error: 0xf38ba8,
+            selection: 0xb4befe40,
+            glow_blue: 0x89b4fa22,
+            glow_cyan: 0x89dceb18,
+            glow_lavender: 0xb4befe14,
+            ridge: 0x202539aa,
         },
         Theme::Light => Palette {
-            window_bg: 0xf3f5f8,
-            sidebar_bg: 0xe9edf3,
-            chat_bg: 0xf7f8fb,
-            details_bg: 0xe9edf3,
-            border: 0xd3d9e3,
-            text: 0x1b2028,
-            muted: 0x5b6473,
-            subtle: 0x767f8d,
-            bubble_incoming: 0xffffff,
-            bubble_outgoing: 0xdbe4ff,
-            bubble_border_incoming: 0xd8dee8,
-            bubble_border_outgoing: 0xb9c8f2,
-            composer_bg: 0xf7f8fb,
+            window_bg: 0xf4f5fa,
+            sidebar_bg: 0xebecf5,
+            chat_bg: 0xf7f8fc,
+            raised_bg: 0xffffff,
+            border: 0xd5d8e3,
+            text: 0x1e1e2e,
+            muted: 0x6c7086,
+            subtle: 0x7f849c,
+            accent: 0x5b5fc7,
+            accent_text: 0xffffff,
+            blue: 0x1e66f5,
+            cyan: 0x179299,
+            selected_bg: 0x5b5fc718,
+            outgoing_bg: 0xe6e8f7,
+            outgoing_border: 0x5b5fc735,
+            composer_bg: 0xffffff,
+            composer_border: 0x5b5fc740,
             input_bg: 0xffffff,
-            button_bg: 0xdbe4ff,
-            accent: 0x3b5bdb,
+            button_bg: 0xe2e4f0,
+            avatar_bg: 0xc7cbe0,
+            avatar_text: 0x1e1e2e,
             error: 0xb42318,
+            selection: 0x5b5fc740,
+            glow_blue: 0x1e66f514,
+            glow_cyan: 0x17929912,
+            glow_lavender: 0x5b5fc712,
+            ridge: 0xdfe3f2aa,
         },
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LayoutMode {
-    Wide,
-    Compact,
-    Narrow,
+    Desktop,
+    Mobile,
 }
 
 impl LayoutMode {
     fn for_width(width: f32) -> Self {
-        if width >= 1100.0 {
-            LayoutMode::Wide
-        } else if width >= 800.0 {
-            LayoutMode::Compact
+        if width >= DESKTOP_BREAKPOINT {
+            LayoutMode::Desktop
         } else {
-            LayoutMode::Narrow
+            LayoutMode::Mobile
         }
     }
 
-    fn shows_details(self) -> bool {
-        matches!(self, LayoutMode::Wide)
+    fn is_mobile(self) -> bool {
+        matches!(self, LayoutMode::Mobile)
     }
 
-    fn sidebar_width(self) -> f32 {
+    fn rail_width(self) -> f32 {
         match self {
-            LayoutMode::Narrow => NARROW_CONVERSATIONS_WIDTH,
-            LayoutMode::Wide | LayoutMode::Compact => CONVERSATIONS_WIDTH,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            LayoutMode::Wide => "wide",
-            LayoutMode::Compact => "compact",
-            LayoutMode::Narrow => "narrow",
+            LayoutMode::Desktop => RAIL_WIDTH,
+            LayoutMode::Mobile => 0.0,
         }
     }
 }
@@ -183,7 +201,8 @@ struct BloomGpuiView {
     state: ClientState,
     theme: Theme,
     commands: UnboundedSender<BridgeCommand>,
-    scroll_handle: UniformListScrollHandle,
+    list_state: ListState,
+    transcript_fingerprint: u64,
     focus_handle: FocusHandle,
     editor: EditorState,
     last_layout: Option<ShapedLine>,
@@ -196,7 +215,8 @@ impl BloomGpuiView {
             state: ClientState::default(),
             theme: Theme::Dark,
             commands,
-            scroll_handle: UniformListScrollHandle::new(),
+            list_state: ListState::new(0, ListAlignment::Bottom, px(TRANSCRIPT_LIST_OVERDRAW)),
+            transcript_fingerprint: 0,
             focus_handle: cx.focus_handle(),
             editor: EditorState::default(),
             last_layout: None,
@@ -213,7 +233,8 @@ impl BloomGpuiView {
         if self.state.select(id.clone()) {
             self.sync_editor();
             let _ = self.commands.unbounded_send(BridgeCommand::Select(id));
-            self.scroll_handle = UniformListScrollHandle::new();
+            self.transcript_fingerprint = 0;
+            self.list_state.reset(0);
             cx.notify();
         }
     }
@@ -369,30 +390,111 @@ impl Render for BloomGpuiView {
         let p = palette(self.theme);
         let toggle = cx.listener(Self::toggle_theme);
 
-        let sidebar = self.render_sidebar(&p, layout.sidebar_width(), cx);
-        let transcript = self.render_transcript(&p, layout, toggle, cx);
-        let mut root = div()
+        let rail = self.render_rail(&p, layout, toggle, cx);
+        let transcript = self.render_transcript(&p, layout, cx);
+        let root = div()
             .flex()
-            .flex_row()
             .size_full()
             .bg(rgb(p.window_bg))
             .text_color(rgb(p.text))
-            .on_action(cx.listener(Self::recover_action))
-            .child(sidebar)
-            .child(transcript);
+            .on_action(cx.listener(Self::recover_action));
 
-        if layout.shows_details() {
-            root = root.child(self.render_details(&p));
+        if layout.is_mobile() {
+            root.flex_col().child(rail).child(transcript)
+        } else {
+            root.flex_row().child(rail).child(transcript)
         }
-        root
     }
 }
 
+fn render_thread_background(p: &Palette) -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .top(px(-120.))
+                .right(px(-80.))
+                .size(px(440.))
+                .rounded_full()
+                .bg(rgba(p.glow_blue)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(40.))
+                .right(px(80.))
+                .size(px(200.))
+                .rounded_full()
+                .bg(rgba(p.glow_cyan)),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(-220.))
+                .left(px(-160.))
+                .right(px(-160.))
+                .h(px(400.))
+                .rounded_full()
+                .bg(rgba(p.ridge)),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(-180.))
+                .left(px(-100.))
+                .size(px(460.))
+                .rounded_full()
+                .bg(rgba(p.glow_lavender)),
+        )
+}
+
 impl BloomGpuiView {
-    fn render_sidebar(&self, p: &Palette, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut list = div().flex().flex_col().gap_1().px_2().py_2();
-        if self.state.model.conversations.is_empty() {
-            list = list.child(
+    fn render_rail(
+        &self,
+        p: &Palette,
+        layout: LayoutMode,
+        toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mobile = layout.is_mobile();
+        let conversation_count = self.state.model.conversations.len();
+        let status_line = format!(
+            "{} chats · {} · {}",
+            conversation_count,
+            self.state.model.connection.label(),
+            if self.state.send.read_only() {
+                "read-only"
+            } else {
+                "synthetic safety"
+            }
+        );
+
+        let mut rows = if mobile {
+            div()
+                .id("conversation-strip")
+                .flex()
+                .flex_row()
+                .gap_2()
+                .px(px(12.))
+                .pb(px(10.))
+                .overflow_x_scroll()
+        } else {
+            div()
+                .id("conversation-list")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px(px(12.))
+                .pb_2()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+        };
+        if conversation_count == 0 {
+            rows = rows.child(
                 div()
                     .px_3()
                     .py_2()
@@ -413,140 +515,228 @@ impl BloomGpuiView {
                     this.select_conversation(id.clone(), cx);
                 },
             );
-            list = list.child(conversation_row(conversation, index, selected, p, on_click));
+            rows = rows.child(conversation_row(
+                conversation,
+                index,
+                selected,
+                p,
+                mobile,
+                on_click,
+            ));
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(width))
-            .h_full()
-            .bg(rgb(p.sidebar_bg))
-            .border_r_1()
+        let theme_toggle = div()
+            .id("theme-toggle")
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(p.button_bg))
+            .border_1()
             .border_color(rgb(p.border))
-            .child(
+            .text_xs()
+            .text_color(rgb(p.text))
+            .cursor_pointer()
+            .on_click(toggle)
+            .child(self.theme.label());
+
+        let mut rail = div().flex().flex_col().flex_none().bg(rgb(p.sidebar_bg));
+        if mobile {
+            rail = rail
+                .w_full()
+                .border_b_1()
+                .border_color(rgb(p.border))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px(px(12.))
+                        .pt(px(10.))
+                        .pb_1()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child("Bloom"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(p.subtle))
+                                        .truncate()
+                                        .child(status_line),
+                                ),
+                        )
+                        .child(theme_toggle),
+                )
+                .child(
+                    div()
+                        .px(px(12.))
+                        .pb_1()
+                        .text_size(px(10.))
+                        .text_color(rgb(p.muted))
+                        .child("Your chats"),
+                );
+        } else {
+            rail = rail
+                .w(px(layout.rail_width()))
+                .h_full()
+                .border_r_1()
+                .border_color(rgb(p.border))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .px(px(12.))
+                        .pt(px(17.))
+                        .pb(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px(px(4.))
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child("Bloom"),
+                                )
+                                .child(theme_toggle),
+                        )
+                        .child(
+                            div()
+                                .px(px(4.))
+                                .text_xs()
+                                .text_color(rgb(p.subtle))
+                                .truncate()
+                                .child(status_line),
+                        ),
+                )
+                .child(
+                    div()
+                        .px(px(20.))
+                        .pb_1()
+                        .text_size(px(10.))
+                        .text_color(rgb(p.muted))
+                        .child("Your chats"),
+                );
+        }
+        rail = rail.child(rows);
+        if !mobile {
+            rail = rail.child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .px_4()
-                    .py_4()
-                    .border_b_1()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .border_t_1()
                     .border_color(rgb(p.border))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Bloom"),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(p.input_bg))
-                            .text_xs()
-                            .text_color(rgb(p.subtle))
-                            .child(format!(
-                                "{} chats · {}",
-                                self.state.model.conversations.len(),
-                                if self.state.send.read_only() {
-                                    "read-only"
-                                } else {
-                                    "synthetic safety"
-                                }
-                            )),
-                    ),
-            )
-            .child(list)
-            .child(
-                div()
-                    .px_4()
-                    .py_3()
                     .text_xs()
                     .text_color(rgb(p.subtle))
                     .child("Explicit socket · send gated by readiness"),
-            )
+            );
+        }
+        rail
     }
 
     fn render_transcript(
-        &self,
+        &mut self,
         p: &Palette,
         layout: LayoutMode,
-        toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let message_count = self.state.model.transcript.len();
+        let fingerprint = transcript_fingerprint(&self.state.model.transcript);
+        if fingerprint != self.transcript_fingerprint {
+            self.transcript_fingerprint = fingerprint;
+            self.list_state.reset(message_count);
+        }
+
+        let mobile = layout.is_mobile();
         let title = self
             .state
             .model
             .visible_title
             .clone()
             .unwrap_or_else(|| "Bloom".to_string());
-        let status = match &self.state.model.error {
-            Some(error) => error.clone(),
-            None => format!(
-                "{} · {} · {} message{} · {} layout",
-                self.state.model.connection.label(),
-                self.state.send.readiness_status(),
-                message_count,
-                if message_count == 1 { "" } else { "s" },
-                layout.label()
-            ),
-        };
-
-        let mut header = div()
-            .flex()
-            .flex_row()
-            .gap_3()
-            .items_center()
-            .justify_between()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(rgb(p.border));
-        header = header.child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(if self.state.model.error.is_some() {
-                            p.error
-                        } else {
-                            p.muted
-                        }))
-                        .truncate()
-                        .child(status),
-                ),
+        let participant_count = self
+            .state
+            .model
+            .selected
+            .as_ref()
+            .and_then(|selected| {
+                self.state
+                    .model
+                    .conversations
+                    .iter()
+                    .find(|conversation| &conversation.id == selected)
+            })
+            .map(|conversation| conversation.participant_count)
+            .unwrap_or(0);
+        let participant_label = format!(
+            "{} participant{}",
+            participant_count,
+            if participant_count == 1 { "" } else { "s" }
         );
-        if layout != LayoutMode::Narrow {
-            header = header.child(
+        let message_label = format!(
+            "{} message{}",
+            message_count,
+            if message_count == 1 { "" } else { "s" }
+        );
+        let horizontal_pad = if mobile { px(16.) } else { px(24.) };
+
+        let mut header_text = div().flex().flex_col().gap_0p5().min_w_0().flex_1().child(
+            div()
+                .text_base()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .truncate()
+                .child(title),
+        );
+        if let Some(error) = &self.state.model.error {
+            header_text = header_text.child(
                 div()
-                    .id("theme-toggle")
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(rgb(p.button_bg))
                     .text_xs()
-                    .text_color(rgb(p.text))
-                    .cursor_pointer()
-                    .on_click(toggle)
-                    .child(format!("{} theme", self.theme.label())),
+                    .text_color(rgb(p.error))
+                    .truncate()
+                    .child(error.clone()),
             );
         }
+        let header = div()
+            .flex()
+            .flex_none()
+            .justify_center()
+            .w_full()
+            .px(horizontal_pad)
+            .pt(if mobile { px(12.) } else { px(18.) })
+            .pb_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .w_full()
+                    .max_w(px(THREAD_MAX_WIDTH))
+                    .child(header_text)
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(rgb(p.muted))
+                            .child(format!("{participant_label} · {message_label}")),
+                    ),
+            );
 
         let body = if message_count == 0 {
             let message = if self.state.model.error.is_some() {
@@ -564,53 +754,58 @@ impl BloomGpuiView {
                 .min_h_0()
                 .items_center()
                 .justify_center()
-                .px_6()
+                .px(horizontal_pad)
                 .text_sm()
                 .text_color(rgb(p.muted))
                 .child(message)
                 .into_any_element()
         } else {
+            let entity = cx.entity();
+            let item_palette = *p;
+            let transcript_list = list(self.list_state.clone(), move |index, _window, app| {
+                let message = entity.read(app).state.model.transcript[index].clone();
+                message_row(&message, index, &item_palette).into_any_element()
+            })
+            .size_full();
             div()
+                .flex()
                 .flex_1()
                 .min_h_0()
-                .overflow_hidden()
+                .justify_center()
+                .w_full()
+                .px(horizontal_pad)
                 .child(
-                    uniform_list(
-                        "bloom-transcript",
-                        message_count,
-                        cx.processor(
-                            |this: &mut BloomGpuiView,
-                             range: Range<usize>,
-                             _window: &mut Window,
-                             _cx: &mut Context<BloomGpuiView>| {
-                                let p = palette(this.theme);
-                                range
-                                    .map(|index| {
-                                        message_row(&this.state.model.transcript[index], index, &p)
-                                    })
-                                    .collect::<Vec<_>>()
-                            },
-                        ),
-                    )
-                    .track_scroll(self.scroll_handle.clone())
-                    .h_full(),
+                    div()
+                        .w_full()
+                        .max_w(px(THREAD_MAX_WIDTH))
+                        .h_full()
+                        .child(transcript_list),
                 )
                 .into_any_element()
         };
 
         div()
+            .relative()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .h_full()
             .bg(rgb(p.chat_bg))
+            .child(render_thread_background(p))
             .child(header)
             .child(body)
-            .child(self.render_composer(p, cx))
+            .child(self.render_composer(p, layout, cx))
     }
 
-    fn render_composer(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_composer(
+        &self,
+        p: &Palette,
+        layout: LayoutMode,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let send = &self.state.send;
         let mut status_lines: Vec<(String, u32)> = Vec::new();
         if let Some(error) = send.error() {
@@ -640,31 +835,27 @@ impl BloomGpuiView {
 
         let draft_empty = send.active_draft().trim().is_empty();
         let sending = send.pending_send_attempt().is_some();
+        let send_enabled = !draft_empty && !sending;
         let send_label = if sending { "Sending..." } else { "Send" };
-        let send_color = if draft_empty || sending {
-            p.muted
-        } else {
-            p.accent
-        };
         let send_click = cx.listener(Self::submit_clicked);
         let recover_click = cx.listener(Self::recover_clicked);
 
-        let mut status = div().flex().flex_col().gap_1();
+        let mut status = div().flex().flex_col().gap_0p5().w_full();
         for (line, color) in status_lines {
             status = status.child(div().text_xs().text_color(rgb(color)).child(line));
         }
 
-        let mut input_area = div()
+        let mut composer = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .rounded_lg()
-            .bg(rgb(p.input_bg))
+            .gap_2()
+            .px(px(12.))
+            .py(px(8.))
+            .rounded_2xl()
+            .bg(rgb(p.composer_bg))
             .border_1()
-            .border_color(rgb(p.border))
+            .border_color(rgba(p.composer_border))
             .key_context("Composer")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
@@ -690,13 +881,16 @@ impl BloomGpuiView {
             );
 
         if send.deferred_front().is_some() {
-            input_area = input_area.child(
+            composer = composer.child(
                 div()
                     .id("recover-button")
+                    .flex_none()
                     .px_3()
                     .py_1()
-                    .rounded_md()
+                    .rounded_full()
                     .bg(rgb(p.button_bg))
+                    .border_1()
+                    .border_color(rgb(p.border))
                     .text_xs()
                     .text_color(rgb(if send.can_recover_deferred_now() {
                         p.accent
@@ -708,108 +902,76 @@ impl BloomGpuiView {
                     .child("Recover draft"),
             );
         }
-        input_area = input_area.child(
+        composer = composer.child(
             div()
                 .id("send-button")
+                .flex_none()
                 .px_3()
                 .py_1()
-                .rounded_md()
-                .bg(rgb(p.button_bg))
+                .rounded_full()
+                .bg(rgb(if send_enabled { p.accent } else { p.button_bg }))
+                .border_1()
+                .border_color(rgb(if send_enabled { p.accent } else { p.border }))
                 .text_xs()
-                .text_color(rgb(send_color))
+                .text_color(rgb(if send_enabled { p.accent_text } else { p.muted }))
                 .cursor_pointer()
                 .on_click(send_click)
                 .child(send_label),
         );
 
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .border_t_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.composer_bg))
-            .child(input_area)
-            .child(status)
-            .child(div().text_xs().text_color(rgb(p.subtle)).child(
-                "Enter sends · Ctrl+R recovers · no daemon draft writes · one send at a time",
-            ))
-    }
+        let horizontal_pad = if layout.is_mobile() { px(16.) } else { px(24.) };
+        let bottom_pad = if layout.is_mobile() { px(14.) } else { px(20.) };
 
-    fn render_details(&self, p: &Palette) -> impl IntoElement {
-        let title = self
-            .state
-            .model
-            .visible_title
-            .clone()
-            .unwrap_or_else(|| "No conversation selected".to_string());
-        let participant_count = self
-            .state
-            .model
-            .conversations
-            .iter()
-            .find(|conversation| self.state.model.selected.as_ref() == Some(&conversation.id))
-            .map(|conversation| conversation.participant_count)
-            .unwrap_or(0);
         div()
             .flex()
-            .flex_col()
             .flex_none()
-            .w(px(DETAILS_WIDTH))
-            .h_full()
-            .bg(rgb(p.details_bg))
-            .border_l_1()
-            .border_color(rgb(p.border))
+            .justify_center()
+            .w_full()
+            .px(horizontal_pad)
+            .pt_2()
+            .pb(bottom_pad)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .px_4()
-                    .py_5()
-                    .border_b_1()
-                    .border_color(rgb(p.border))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                        "{participant_count} participant{} · synthetic view",
-                        if participant_count == 1 { "" } else { "s" }
-                    ))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .px_4()
-                    .py_4()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child(section(
-                        "Sending",
-                        "Existing-conversation text sends use the shared outbox; attachments and new chats are not available.",
-                        p,
-                    ))
-                    .child(section(
-                        "Connection",
-                        "Connected only to the socket named explicitly on the command line; readiness gates every send.",
-                        p,
-                    ))
-                    .child(section(
-                        "Transcript",
-                        &format!(
-                            "{} loaded messages rendered in a virtualized list.",
-                            self.state.model.transcript.len()
-                        ),
-                        p,
+                    .w_full()
+                    .max_w(px(THREAD_MAX_WIDTH))
+                    .child(composer)
+                    .child(status)
+                    .child(div().text_xs().text_color(rgb(p.subtle)).child(
+                        "Enter sends · Ctrl+R recovers · no daemon draft writes · one send at a time",
                     )),
             )
+    }
+}
+
+fn initials(title: &str) -> String {
+    let words: Vec<&str> = title
+        .split_whitespace()
+        .filter(|word| word.chars().any(|ch| ch.is_alphanumeric()))
+        .collect();
+    let picked: Vec<char> = if words.len() >= 2 {
+        words
+            .iter()
+            .filter_map(|word| word.chars().find(|ch| ch.is_alphanumeric()))
+            .take(2)
+            .collect()
+    } else if let Some(word) = words.first() {
+        word.chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .take(2)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if picked.is_empty() {
+        "?".to_string()
+    } else {
+        picked
+            .into_iter()
+            .flat_map(|ch| ch.to_uppercase())
+            .collect()
     }
 }
 
@@ -818,76 +980,110 @@ fn conversation_row(
     index: usize,
     selected: bool,
     p: &Palette,
+    mobile: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
+    let mut row = div()
         .id(("conversation", index))
         .flex()
-        .flex_col()
-        .gap_1()
-        .px_3()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_2()
         .py_2()
         .rounded_lg()
+        .border_l_2()
+        .border_color(if selected {
+            rgb(p.accent)
+        } else {
+            rgba(0x00000000)
+        })
         .bg(if selected {
-            rgb(p.bubble_incoming)
+            rgba(p.selected_bg)
         } else {
             rgb(p.sidebar_bg)
         })
         .cursor_pointer()
-        .on_click(on_click)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(if selected { rgb(p.accent) } else { rgb(p.text) })
-                        .child(conversation.title.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(rgb(p.muted))
-                        .child(conversation.time.clone()),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .truncate()
-                .text_xs()
-                .text_color(rgb(p.muted))
-                .child(conversation.preview.clone()),
-        )
+        .on_click(on_click);
+    if mobile {
+        row = row.flex_none().w(px(MOBILE_CARD_WIDTH));
+    } else {
+        row = row.w_full();
+    }
+    row.child(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(29.))
+            .rounded_full()
+            .bg(rgb(p.avatar_bg))
+            .text_color(rgb(p.avatar_text))
+            .text_size(px(10.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(initials(&conversation.title)),
+    )
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap_0p5()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child(conversation.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(rgb(p.subtle))
+                            .child(conversation.time.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .text_xs()
+                    .text_color(rgb(p.muted))
+                    .child(conversation.preview.clone()),
+            ),
+    )
 }
 
 fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoElement {
     let mut meta = div()
         .flex()
         .flex_row()
+        .flex_nowrap()
         .gap_2()
         .items_center()
+        .min_w_0()
         .text_xs()
-        .text_color(rgb(p.muted))
+        .text_color(rgb(p.subtle))
         .child(
             div()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(if message.outgoing {
-                    rgb(p.accent)
-                } else {
-                    rgb(p.text)
-                })
+                .text_color(rgb(p.accent))
                 .child(message.sender.clone()),
         )
-        .child(div().child(message.time.clone()));
+        .child(div().text_color(rgb(p.subtle)).child(message.time.clone()));
 
     if message.edited {
         meta = meta.child(div().text_color(rgb(p.subtle)).child("edited"));
@@ -897,8 +1093,9 @@ fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoEle
             div()
                 .px_1()
                 .rounded_sm()
-                .bg(rgb(0x3a2529))
-                .text_color(rgb(0xff9d9d))
+                .border_1()
+                .border_color(rgb(p.error))
+                .text_color(rgb(p.error))
                 .child("not sent"),
         );
     }
@@ -910,39 +1107,17 @@ fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoEle
         );
     }
 
-    let bubble_bg = if message.outgoing {
-        rgb(p.bubble_outgoing)
-    } else {
-        rgb(p.bubble_incoming)
-    };
-    let bubble_border = if message.outgoing {
-        rgb(p.bubble_border_outgoing)
-    } else {
-        rgb(p.bubble_border_incoming)
-    };
-
-    let mut bubble = div()
-        .max_w(px(560.))
-        .flex()
-        .flex_col()
-        .gap_1()
-        .px_3()
-        .py_2()
-        .rounded_lg()
-        .border_1()
-        .border_color(bubble_border)
-        .bg(bubble_bg);
+    let mut content = div().flex().flex_col().gap_1();
     if !message.body.is_empty() {
-        bubble = bubble.child(
+        content = content.child(
             div()
                 .text_sm()
-                .line_height(px(20.))
-                .line_clamp(3)
+                .line_height(px(21.))
                 .child(message.body.clone()),
         );
     }
     for attachment in &message.attachments {
-        bubble = bubble.child(
+        content = content.child(
             div()
                 .flex()
                 .flex_row()
@@ -952,6 +1127,8 @@ fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoEle
                 .py_1()
                 .rounded_md()
                 .bg(rgb(p.input_bg))
+                .border_1()
+                .border_color(rgb(p.border))
                 .text_xs()
                 .text_color(rgb(p.muted))
                 .child(div().text_color(rgb(p.accent)).child("Attachment"))
@@ -959,7 +1136,7 @@ fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoEle
         );
     }
     if !message.reactions.is_empty() {
-        let mut reactions = div().flex().flex_row().gap_1();
+        let mut reactions = div().flex().flex_row().flex_wrap().gap_1();
         for reaction in &message.reactions {
             reactions = reactions.child(
                 div()
@@ -967,29 +1144,50 @@ fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoEle
                     .py_1()
                     .rounded_full()
                     .bg(rgb(p.input_bg))
+                    .border_1()
+                    .border_color(rgb(p.border))
                     .text_xs()
                     .child(reaction.clone()),
             );
         }
-        bubble = bubble.child(reactions);
+        content = content.child(reactions);
     }
 
-    let mut row = div()
-        .id(("message", index))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .gap_1()
-        .w_full()
-        .h(px(ROW_HEIGHT))
-        .px_4()
-        .overflow_hidden();
-    row = if message.outgoing {
-        row.items_end().child(meta)
+    if message.outgoing {
+        div()
+            .id(("message", index))
+            .flex()
+            .flex_row()
+            .justify_end()
+            .w_full()
+            .pb(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .max_w(relative(0.9))
+                    .px_3()
+                    .py_2()
+                    .rounded_2xl()
+                    .bg(rgb(p.outgoing_bg))
+                    .border_1()
+                    .border_color(rgba(p.outgoing_border))
+                    .child(meta)
+                    .child(content),
+            )
     } else {
-        row.items_start().child(meta)
-    };
-    row.child(bubble)
+        div()
+            .id(("message", index))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .w_full()
+            .pb(px(12.))
+            .child(meta.w_full())
+            .child(content)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1256,7 +1454,7 @@ impl Element for TextElement {
 
         let (display_text, text_color) = if content.is_empty() {
             (
-                SharedString::from("Type a message to the selected chat..."),
+                SharedString::from("Write a message..."),
                 rgb(p.subtle).into(),
             )
         } else {
@@ -1328,7 +1526,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x3311ff30),
+                    rgba(p.selection),
                 )),
                 None,
             )
@@ -1489,19 +1687,22 @@ impl Focusable for BloomGpuiView {
     }
 }
 
-fn section(title: &'static str, body: &str, p: &Palette) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(p.text))
-                .child(title),
-        )
-        .child(div().line_height(px(18.)).child(body.to_string()))
+fn transcript_fingerprint(messages: &[MessageItem]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    messages.len().hash(&mut hasher);
+    for message in messages {
+        message.sender.hash(&mut hasher);
+        message.time.hash(&mut hasher);
+        message.body.hash(&mut hasher);
+        message.outgoing.hash(&mut hasher);
+        message.edited.hash(&mut hasher);
+        message.unsent.hash(&mut hasher);
+        message.delivery.hash(&mut hasher);
+        message.attachments.hash(&mut hasher);
+        message.reactions.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 fn bind_keys(cx: &mut App) {
@@ -1591,20 +1792,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_modes_match_spike_breakpoints() {
-        assert_eq!(LayoutMode::for_width(1200.0), LayoutMode::Wide);
-        assert_eq!(LayoutMode::for_width(900.0), LayoutMode::Compact);
-        assert_eq!(LayoutMode::for_width(600.0), LayoutMode::Narrow);
-        assert!(LayoutMode::Wide.shows_details());
-        assert!(!LayoutMode::Compact.shows_details());
-        assert_eq!(LayoutMode::Narrow.sidebar_width(), 160.0);
-        assert_eq!(LayoutMode::Compact.sidebar_width(), 220.0);
+    fn layout_modes_match_preview_breakpoint() {
+        assert_eq!(LayoutMode::for_width(1200.0), LayoutMode::Desktop);
+        assert_eq!(LayoutMode::for_width(768.0), LayoutMode::Desktop);
+        assert_eq!(LayoutMode::for_width(767.0), LayoutMode::Mobile);
+        assert_eq!(LayoutMode::for_width(600.0), LayoutMode::Mobile);
+        assert!(!LayoutMode::Desktop.is_mobile());
+        assert!(LayoutMode::Mobile.is_mobile());
+        assert_eq!(LayoutMode::Desktop.rail_width(), 245.0);
+        assert_eq!(LayoutMode::Mobile.rail_width(), 0.0);
     }
 
     #[test]
     fn palettes_are_distinct_and_theme_toggles() {
         assert_eq!(Theme::Dark.toggled(), Theme::Light);
         assert_eq!(Theme::Light.toggled(), Theme::Dark);
-        assert_ne!(palette(Theme::Dark).chat_bg, palette(Theme::Light).chat_bg);
+        let dark = palette(Theme::Dark);
+        let light = palette(Theme::Light);
+        assert_eq!(dark.window_bg, 0x11111b);
+        assert_eq!(dark.sidebar_bg, 0x181825);
+        assert_eq!(dark.raised_bg, 0x1e1e2e);
+        assert_eq!(dark.border, 0x313244);
+        assert_eq!(dark.text, 0xcdd6f4);
+        assert_eq!(dark.muted, 0x9399b2);
+        assert_eq!(dark.accent, 0xb4befe);
+        assert_eq!(dark.blue, 0x89b4fa);
+        assert_eq!(dark.cyan, 0x89dceb);
+        assert_ne!(dark.chat_bg, light.chat_bg);
+        assert_ne!(dark.text, light.text);
+    }
+
+    #[test]
+    fn initials_are_deterministic_and_bounded() {
+        assert_eq!(initials("Weekend crew"), "WC");
+        assert_eq!(initials("Jules Lee"), "JL");
+        assert_eq!(initials("Design systems"), "DS");
+        assert_eq!(initials("Alex"), "AL");
+        assert_eq!(initials("  "), "?");
     }
 }

@@ -23,7 +23,7 @@ real daemon.
 | Presented-frame timing | Blocked | GPUI 0.2.2 exposes no presented-frame callback or compositor presentation timestamp. |
 | Manual IME and selection validation | Not validated | No input method service or input-injection tool is available in this session; code paths exist but manual platform validation did not happen. |
 | Accessibility | Blocked | GPUI 0.2.2 has no accessibility/AT-SPI implementation or API; the running app did not appear in the AT-SPI registry. |
-| Comparison against `design/previews/gpui-*.png` | Performed, gaps found | The working client is a functional shell, not a visual/state match for the previews. |
+| Comparison against `design/previews/gpui-*.png` | Performed; thread parity follow-up landed | The desktop/mobile thread surface now follows the preview structure; home/search/folders/custom-background states remain absent. |
 | Packaging review | Performed; follow-up landed | Install/wrapper/doctor/staging, CI and third-party notices now cover GPUI; legal/licensing review remains open and the client remains unsupported. |
 
 ## Actual capture and preview comparison
@@ -78,6 +78,38 @@ The comparison is therefore useful as a gap record, not as a visual parity
 sign-off. The previews are illustrative and were not treated as pixel-exact
 goldens; the structural differences above are visible without pixel diffing.
 
+### Follow-up: thread-surface parity (2026-12-15, verified with captures)
+
+A preview-parity pass on `apps/bloom-gpui/src/main.rs` now implements the
+thread-surface structure:
+
+- The wide right-hand details pane is removed. Desktop widths (>=768 logical
+  px) use the preview's 245 px conversation rail plus thread pane; narrower
+  widths use the stacked horizontal conversation strip above the thread.
+- The preview palette roles are applied for dark (base `#11111b`, rail
+  `#181825`, raised `#1e1e2e`, line `#313244`, text `#cdd6f4`, muted `#9399b2`,
+  lavender `#b4befe`, blue `#89b4fa`, cyan `#89dceb`) with a coherent light
+  variant, plus a subtle abstract background layer using GPUI primitives.
+- The rail has a Bloom header, a flat "Your chats" list with deterministic
+  initials avatars, title/preview/time rows and the preview's selected-row
+  tint and left accent bar.
+- The thread uses a centered max-736 px column, compact variable-height message
+  rows via `ListState`, plain incoming messages, right-aligned outgoing rounded
+  bubbles, and a floating centered composer with compact send/recovery/status
+  treatment while preserving all existing send, gating, recovery and editor
+  behavior.
+- Two further synthetic niri captures (wide and 600 px logical mobile) were
+  reviewed after the change. The first capture exposed overlapping metadata
+  timestamps in incoming rows; the metadata row was tightened to a non-wrapping
+  full-width line and recaptured without overlap. GPUI workspace gates pass with
+  33 tests (24 library, 3 binary, 6 synthetic fake-daemon integration), strict
+  Clippy, formatting and build.
+
+Still absent from the preview comparison: the home/landing scene, conversation
+search and empty-search states, folder grouping/collapse counts (the daemon
+model has no folder metadata), new-chat/search/home controls, the custom
+background picker and exact background artwork. Those remain open preview gaps.
+
 ## Presented-frame timing
 
 GPUI 0.2.2 does not expose a presented-frame callback or a compositor
@@ -97,6 +129,9 @@ presentation timestamp that an application can record:
   No `wp_presentation` feedback or presentation timestamp is used.
 - The X11 backend does not implement `completed_frame`; the trait default is a
   no-op. `require_presentation` is only an X11 expose-driven render request.
+- GPUI 0.3.0's optional profiler (`frame_duration_snapshot`, present timings)
+  still times platform frame submission around `platform_window.draw`; it does
+  not provide a compositor presentation timestamp either.
 
 An app-level measurement would therefore measure callback pacing or CPU work,
 not when the compositor presented the frame. True presented-frame timing is
@@ -136,7 +171,13 @@ GPUI 0.2.2 has no accessibility implementation to bind to:
 The GPUI client exposes no screen-reader semantics, roles, names, states or
 actions. This gate is blocked on upstream toolkit support (or a different
 toolkit); local application code cannot make the current GPUI 0.2.2 window
-accessible.
+accessible. GPUI 0.3.0 adds AccessKit/AccessKit-Unix support on the Linux
+Wayland/X11 backends, but a local compatibility probe showed
+`gpui-macros 0.3.0` fails to compile on the pinned Rust 1.97.1 toolchain
+(`trim_prefix_suffix` is still unstable, E0658), and 0.3.0 also splits the Linux
+backend into `gpui_platform`/`gpui_platform_linux` with a much larger
+dependency set. Upgrading to unblock accessibility therefore needs an
+explicit Rust toolchain bump and GPUI migration review, not just an app change.
 
 ## Packaging review
 
@@ -227,9 +268,9 @@ resolve or explicitly accept each blocker:
    desktop session and record the result.
 3. Resolve accessibility through upstream GPUI support or a toolkit decision;
    do not call the client accessible until the platform tree exposes it.
-4. Implement and review the preview layout/states (home/search/background,
-   folder sidebar and avatars, thread geometry, mobile layout) or revise the
-   accepted design scope.
+4. Finish preview parity for the remaining states (home/search/background,
+   folder grouping and controls) or revise the accepted design scope; the
+   desktop/mobile thread surface and avatars are now implemented.
 5. Finish the legal/licensing review of the expanded GPUI notice bundle and
    run a real staged-install smoke with the optional fourth binary (packaging,
    CI and notice generation code is now implemented).
