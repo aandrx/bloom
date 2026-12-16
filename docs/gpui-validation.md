@@ -23,7 +23,7 @@ real daemon.
 | Presented-frame timing | Blocked | GPUI 0.2.2 exposes no presented-frame callback or compositor presentation timestamp. |
 | Manual IME and selection validation | Not validated | No input method service or input-injection tool is available in this session; code paths exist but manual platform validation did not happen. |
 | Accessibility | Blocked | GPUI 0.2.2 has no accessibility/AT-SPI implementation or API; the running app did not appear in the AT-SPI registry. |
-| Comparison against `design/previews/gpui-*.png` | Performed; thread parity follow-up landed | The desktop/mobile thread surface now follows the preview structure; home/search/folders/custom-background states remain absent. |
+| Comparison against `design/previews/gpui-*.png` | Performed; thread and home/search follow-ups landed | Desktop/mobile thread, home/landing and local conversation search states now follow the preview structure; folder grouping, new chat, custom background picker and exact artwork remain absent. |
 | Packaging review | Performed; follow-up landed | Install/wrapper/doctor/staging, CI and third-party notices now cover GPUI; legal/licensing review remains open and the client remains unsupported. |
 
 ## Actual capture and preview comparison
@@ -105,10 +105,31 @@ thread-surface structure:
   33 tests (24 library, 3 binary, 6 synthetic fake-daemon integration), strict
   Clippy, formatting and build.
 
-Still absent from the preview comparison: the home/landing scene, conversation
-search and empty-search states, folder grouping/collapse counts (the daemon
-model has no folder metadata), new-chat/search/home controls, the custom
-background picker and exact background artwork. Those remain open preview gaps.
+### Follow-up: home and local search (2026-12-15, verified with captures)
+
+A second preview-parity pass on `apps/bloom-gpui/src/main.rs` adds:
+
+- A home/landing scene with the preview eyebrow, heading, subheading, centered
+  search field, local-only supporting copy and the shared abstract background.
+- Rail Home and Search controls and a `Ctrl+K`/`Cmd+K` home toggle; the existing
+  thread stays the default initial view and per-conversation composer drafts
+  and selected conversation survive home toggles.
+- Local case-insensitive trimmed conversation filtering over loaded titles and
+  previews, result cards with the preview selected-row styling, an honest empty
+  result state, Clear search, and wrapped Up/Down result selection. Clicking a
+  result or rail conversation, or pressing Enter, selects the conversation and
+  returns to its thread; Esc clears a nonempty query or closes home. The
+  search field reuses the existing editor/focus/EntityInputHandler path with a
+  separate `Search` key context so composer Enter still submits messages.
+- Synthetic niri captures of both the empty home scene and the `tide` search
+  result were reviewed against `gpui-home-preview.png` and
+  `gpui-search-preview.png`. GPUI workspace gates pass with 37 tests (24
+  library, 7 binary, 6 synthetic fake-daemon integration), strict Clippy,
+  formatting and build.
+
+Still absent from the preview comparison: folder grouping/collapse counts (the
+daemon model has no folder metadata), a new-chat control, the custom background
+picker and exact preview artwork/illustration. Those remain open preview gaps.
 
 ## Presented-frame timing
 

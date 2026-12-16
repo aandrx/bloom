@@ -233,10 +233,11 @@ comparison against `design/previews/gpui-*.png`, and packaging review. See
 - [ ] Accessibility: blocked because GPUI 0.2.2 has no accessibility/AT-SPI API
       or semantics, and the running app did not appear in the AT-SPI registry.
 - [ ] Comparison against `design/previews/gpui-*.png`: performed with synthetic
-      captures; a follow-up now matches the desktop/mobile thread structure,
-      palette, avatars, centered transcript and floating composer. Home/search,
-      folder grouping, new-chat/background controls and other preview states
-      remain absent, so parity is not complete.
+      captures; follow-ups now match the desktop/mobile thread structure,
+      palette, avatars, centered transcript, floating composer, home/landing
+      scene and local conversation search/empty state. Folder grouping, a
+      new-chat control, the custom background picker and exact artwork remain
+      absent, so parity is not complete.
 - [x] Packaging review and follow-up: performed; optional GPUI wrapper
       (`scripts/bloom --gui`), `stage-prefix --with-gui`, optional
       `bloom --doctor` check, README/packaging plan updates, a separate CI

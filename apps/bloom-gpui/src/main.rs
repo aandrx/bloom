@@ -51,6 +51,11 @@ actions!(
         SelectAll,
         Home,
         End,
+        ToggleHome,
+        SearchSubmit,
+        SearchEscape,
+        SearchUp,
+        SearchDown,
     ]
 );
 
@@ -207,6 +212,9 @@ struct BloomGpuiView {
     editor: EditorState,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
+    show_home: bool,
+    search_query: String,
+    search_selected: usize,
 }
 
 impl BloomGpuiView {
@@ -221,6 +229,9 @@ impl BloomGpuiView {
             editor: EditorState::default(),
             last_layout: None,
             last_bounds: None,
+            show_home: false,
+            search_query: String::new(),
+            search_selected: 0,
         }
     }
 
@@ -231,6 +242,9 @@ impl BloomGpuiView {
 
     fn select_conversation(&mut self, id: ConversationId, cx: &mut Context<Self>) {
         if self.state.select(id.clone()) {
+            self.show_home = false;
+            self.search_query.clear();
+            self.search_selected = 0;
             self.sync_editor();
             let _ = self.commands.unbounded_send(BridgeCommand::Select(id));
             self.transcript_fingerprint = 0;
@@ -249,11 +263,15 @@ impl BloomGpuiView {
     /// draft. External restores or selection changes replace it; ordinary typing
     /// already updated both sides.
     fn sync_editor(&mut self) {
-        let draft = self.state.send.active_draft().to_string();
-        if self.editor.content != draft {
-            let cursor = draft.len();
+        let target = editor_target_text(
+            self.show_home,
+            &self.search_query,
+            self.state.send.active_draft(),
+        );
+        if self.editor.content != target {
+            let cursor = target.len();
             self.editor = EditorState {
-                content: draft,
+                content: target,
                 selected_range: cursor..cursor,
                 selection_reversed: false,
                 marked_range: None,
@@ -261,11 +279,118 @@ impl BloomGpuiView {
         }
     }
 
-    fn editor_changed(&mut self, cx: &mut Context<Self>) {
-        self.state
-            .send
-            .set_active_draft(self.editor.content.clone());
+    fn commit_editor_content(&mut self, cx: &mut Context<Self>) {
+        if self.show_home {
+            self.search_query = self.editor.content.clone();
+            self.search_selected = 0;
+        } else {
+            self.state
+                .send
+                .set_active_draft(self.editor.content.clone());
+        }
         cx.notify();
+    }
+
+    fn editor_changed(&mut self, cx: &mut Context<Self>) {
+        self.commit_editor_content(cx);
+    }
+
+    fn open_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_home {
+            return;
+        }
+        if self.editor.content != self.state.send.active_draft() {
+            self.state
+                .send
+                .set_active_draft(self.editor.content.clone());
+        }
+        self.show_home = true;
+        self.sync_editor();
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    fn close_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.show_home {
+            return;
+        }
+        self.show_home = false;
+        self.search_query.clear();
+        self.search_selected = 0;
+        self.sync_editor();
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    fn toggle_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_home {
+            self.close_home(window, cx);
+        } else {
+            self.open_home(window, cx);
+        }
+    }
+
+    fn toggle_home_action(&mut self, _: &ToggleHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_home(window, cx);
+    }
+
+    fn home_clicked(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_home(window, cx);
+    }
+
+    fn search_clicked(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_home {
+            self.focus_handle.focus(window);
+            cx.notify();
+        } else {
+            self.open_home(window, cx);
+        }
+    }
+
+    fn search_submit(&mut self, _: &SearchSubmit, _: &mut Window, cx: &mut Context<Self>) {
+        let matches = matching_conversations(&self.state.model.conversations, &self.search_query);
+        if let Some(index) = selected_result_index(self.search_selected, matches.len()) {
+            let id = matches[index].id.clone();
+            self.select_conversation(id, cx);
+        }
+    }
+
+    fn search_escape(&mut self, _: &SearchEscape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_query.is_empty() {
+            self.close_home(window, cx);
+        } else {
+            self.search_query.clear();
+            self.search_selected = 0;
+            self.sync_editor();
+            cx.notify();
+        }
+    }
+
+    fn clear_search_clicked(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_query.clear();
+        self.search_selected = 0;
+        self.sync_editor();
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    fn move_search_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = matching_conversations(&self.state.model.conversations, &self.search_query).len();
+        self.search_selected = step_selection(self.search_selected, len, delta);
+        cx.notify();
+    }
+
+    fn search_up(&mut self, _: &SearchUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_search_selection(-1, cx);
+    }
+
+    fn search_down(&mut self, _: &SearchDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_search_selection(1, cx);
     }
 
     fn submit_current(&mut self, cx: &mut Context<Self>) {
@@ -391,18 +516,23 @@ impl Render for BloomGpuiView {
         let toggle = cx.listener(Self::toggle_theme);
 
         let rail = self.render_rail(&p, layout, toggle, cx);
-        let transcript = self.render_transcript(&p, layout, cx);
+        let pane = if self.show_home {
+            self.render_home(&p, layout, window, cx).into_any_element()
+        } else {
+            self.render_transcript(&p, layout, cx).into_any_element()
+        };
         let root = div()
             .flex()
             .size_full()
             .bg(rgb(p.window_bg))
             .text_color(rgb(p.text))
+            .on_action(cx.listener(Self::toggle_home_action))
             .on_action(cx.listener(Self::recover_action));
 
         if layout.is_mobile() {
-            root.flex_col().child(rail).child(transcript)
+            root.flex_col().child(rail).child(pane)
         } else {
-            root.flex_row().child(rail).child(transcript)
+            root.flex_row().child(rail).child(pane)
         }
     }
 }
@@ -539,6 +669,53 @@ impl BloomGpuiView {
             .on_click(toggle)
             .child(self.theme.label());
 
+        let home_control = div()
+            .id("home-toggle")
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(if self.show_home {
+                rgba(p.selected_bg)
+            } else {
+                rgb(p.button_bg)
+            })
+            .border_1()
+            .border_color(rgb(if self.show_home { p.accent } else { p.border }))
+            .text_xs()
+            .text_color(rgb(if self.show_home { p.accent } else { p.text }))
+            .cursor_pointer()
+            .on_click(cx.listener(Self::home_clicked))
+            .child("Home");
+
+        let search_control = div()
+            .id("rail-search")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .w_full()
+            .px_2()
+            .py_1()
+            .rounded_lg()
+            .bg(rgb(p.input_bg))
+            .border_1()
+            .border_color(rgb(p.border))
+            .text_xs()
+            .text_color(rgb(p.muted))
+            .cursor_pointer()
+            .on_click(cx.listener(Self::search_clicked))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child("⌕")
+                    .child("Search"),
+            )
+            .child(div().text_color(rgb(p.subtle)).child("Ctrl K"));
+
         let mut rail = div().flex().flex_col().flex_none().bg(rgb(p.sidebar_bg));
         if mobile {
             rail = rail
@@ -575,8 +752,18 @@ impl BloomGpuiView {
                                         .child(status_line),
                                 ),
                         )
-                        .child(theme_toggle),
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .flex_none()
+                                .child(home_control)
+                                .child(theme_toggle),
+                        ),
                 )
+                .child(div().px(px(12.)).pb_2().child(search_control))
                 .child(
                     div()
                         .px(px(12.))
@@ -613,7 +800,16 @@ impl BloomGpuiView {
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .child("Bloom"),
                                 )
-                                .child(theme_toggle),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .flex_none()
+                                        .child(home_control)
+                                        .child(theme_toggle),
+                                ),
                         )
                         .child(
                             div()
@@ -622,7 +818,8 @@ impl BloomGpuiView {
                                 .text_color(rgb(p.subtle))
                                 .truncate()
                                 .child(status_line),
-                        ),
+                        )
+                        .child(search_control),
                 )
                 .child(
                     div()
@@ -800,6 +997,260 @@ impl BloomGpuiView {
             .child(self.render_composer(p, layout, cx))
     }
 
+    fn render_home(
+        &self,
+        p: &Palette,
+        layout: LayoutMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mobile = layout.is_mobile();
+        let trimmed = self.search_query.trim();
+        let has_query = !trimmed.is_empty();
+        let matches: Vec<(ConversationId, String, String)> =
+            matching_conversations(&self.state.model.conversations, &self.search_query)
+                .into_iter()
+                .map(|conversation| {
+                    (
+                        conversation.id.clone(),
+                        conversation.title.clone(),
+                        conversation.preview.clone(),
+                    )
+                })
+                .collect();
+        let match_count = matches.len();
+        let selected_index = selected_result_index(self.search_selected, match_count).unwrap_or(0);
+        let focused = self.focus_handle.is_focused(window);
+        let horizontal_pad = if mobile { px(16.) } else { px(30.) };
+        let vertical_pad = if mobile { px(12.) } else { px(30.) };
+
+        let search_field = div()
+            .id("home-search")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .px(px(14.))
+            .py(px(11.))
+            .rounded_2xl()
+            .bg(rgb(p.composer_bg))
+            .border_1()
+            .border_color(if focused {
+                rgb(p.accent)
+            } else {
+                rgba(p.composer_border)
+            })
+            .key_context("Search")
+            .track_focus(&self.focus_handle)
+            .cursor(CursorStyle::IBeam)
+            .on_action(cx.listener(Self::search_submit))
+            .on_action(cx.listener(Self::search_escape))
+            .on_action(cx.listener(Self::search_up))
+            .on_action(cx.listener(Self::search_down))
+            .on_action(cx.listener(Self::backspace))
+            .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::left))
+            .on_action(cx.listener(Self::right))
+            .on_action(cx.listener(Self::select_left))
+            .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::home))
+            .on_action(cx.listener(Self::end))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .child(div().text_color(rgb(p.muted)).child("⌕"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(24.))
+                    .text_size(px(14.))
+                    .line_height(px(22.))
+                    .child(TextElement { input: cx.entity() }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(rgb(p.subtle))
+                    .child("↵"),
+            );
+
+        let search = div().w_full().max_w(px(THREAD_MAX_WIDTH)).child(
+            div()
+                .w_full()
+                .rounded_3xl()
+                .p(px(3.))
+                .bg(if focused {
+                    rgba(p.selected_bg)
+                } else {
+                    rgba(0x00000000)
+                })
+                .child(search_field),
+        );
+
+        let mut results_area = div().w_full();
+        if has_query {
+            let container = div()
+                .w_full()
+                .mt_2()
+                .p(px(5.))
+                .rounded_xl()
+                .bg(rgb(p.composer_bg))
+                .border_1()
+                .border_color(rgb(p.border));
+            if match_count == 0 {
+                let clear_click = cx.listener(Self::clear_search_clicked);
+                results_area = results_area.child(
+                    container
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_3()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(p.subtle))
+                                .child(format!("No conversations match \"{trimmed}\".")),
+                        )
+                        .child(
+                            div()
+                                .id("clear-search")
+                                .mt_1()
+                                .text_xs()
+                                .text_color(rgb(p.accent))
+                                .cursor_pointer()
+                                .on_click(clear_click)
+                                .child("Clear search"),
+                        ),
+                );
+            } else {
+                let mut list = container.flex().flex_col().gap_1();
+                for (index, (id, title, preview)) in matches.into_iter().enumerate() {
+                    let selected = index == selected_index;
+                    let click_id = id.clone();
+                    let on_click = cx.listener(
+                        move |this: &mut Self,
+                              _: &ClickEvent,
+                              _: &mut Window,
+                              cx: &mut Context<Self>| {
+                            this.select_conversation(click_id.clone(), cx);
+                        },
+                    );
+                    list = list.child(
+                        div()
+                            .id(("search-result", index))
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .w_full()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .border_l_2()
+                            .border_color(if selected {
+                                rgb(p.accent)
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .bg(if selected {
+                                rgba(p.selected_bg)
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .cursor_pointer()
+                            .on_click(on_click)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(rgb(p.muted))
+                                    .child(preview),
+                            ),
+                    );
+                }
+                results_area = results_area.child(list);
+            }
+        }
+
+        let hint = if !has_query {
+            "Search titles and recent previews · Ctrl+K toggles home".to_string()
+        } else if match_count == 0 {
+            "Esc clears the query".to_string()
+        } else {
+            "Enter opens the selected result · Up/Down moves · Esc clears the query".to_string()
+        };
+
+        let copy = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(THREAD_MAX_WIDTH))
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(p.accent))
+                    .child("A QUIETER PLACE TO CATCH UP"),
+            )
+            .child(
+                div()
+                    .text_size(px(if mobile { 30. } else { 43. }))
+                    .line_height(px(if mobile { 34. } else { 48. }))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Where would you like to pick up?"),
+            )
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .text_color(rgb(p.subtle))
+                    .child("Search across your conversations."),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(p.muted))
+                    .child("Search is local: it checks only the conversation titles and recent previews loaded in this window."),
+            )
+            .child(div().pt_2().child(search))
+            .child(results_area)
+            .child(div().text_xs().text_color(rgb(p.subtle)).child(hint));
+
+        div()
+            .relative()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .bg(rgb(p.chat_bg))
+            .child(render_thread_background(p))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .justify_center()
+                    .w_full()
+                    .px(horizontal_pad)
+                    .py(vertical_pad)
+                    .child(copy),
+            )
+    }
+
     fn render_composer(
         &self,
         p: &Palette,
@@ -944,6 +1395,47 @@ impl BloomGpuiView {
                     )),
             )
     }
+}
+
+fn editor_target_text(show_home: bool, search_query: &str, draft: &str) -> String {
+    if show_home {
+        search_query.to_string()
+    } else {
+        draft.to_string()
+    }
+}
+
+fn matching_conversations<'a>(
+    conversations: &'a [ConversationItem],
+    query: &str,
+) -> Vec<&'a ConversationItem> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    conversations
+        .iter()
+        .filter(|conversation| {
+            conversation.title.to_lowercase().contains(&query)
+                || conversation.preview.to_lowercase().contains(&query)
+        })
+        .collect()
+}
+
+fn selected_result_index(selected: usize, len: usize) -> Option<usize> {
+    if len == 0 {
+        None
+    } else {
+        Some(selected.min(len - 1))
+    }
+}
+
+fn step_selection(current: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let current = current.min(len - 1) as isize;
+    (current + delta).rem_euclid(len as isize) as usize
 }
 
 fn initials(title: &str) -> String {
@@ -1454,7 +1946,11 @@ impl Element for TextElement {
 
         let (display_text, text_color) = if content.is_empty() {
             (
-                SharedString::from("Write a message..."),
+                SharedString::from(if input.show_home {
+                    "Search chats..."
+                } else {
+                    "Write a message..."
+                }),
                 rgb(p.subtle).into(),
             )
         } else {
@@ -1625,10 +2121,7 @@ impl EntityInputHandler for BloomGpuiView {
             .as_ref()
             .map(|range_utf16| self.editor.range_from_utf16(range_utf16));
         self.editor.replace_text(range, new_text);
-        self.state
-            .send
-            .set_active_draft(self.editor.content.clone());
-        cx.notify();
+        self.commit_editor_content(cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -1641,10 +2134,7 @@ impl EntityInputHandler for BloomGpuiView {
     ) {
         self.editor
             .replace_and_mark(range_utf16, new_text, new_selected_range_utf16);
-        self.state
-            .send
-            .set_active_draft(self.editor.content.clone());
-        cx.notify();
+        self.commit_editor_content(cx);
     }
 
     fn bounds_for_range(
@@ -1709,8 +2199,23 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("ctrl-q", Quit, None),
+        KeyBinding::new("ctrl-k", ToggleHome, None),
+        KeyBinding::new("cmd-k", ToggleHome, None),
         KeyBinding::new("enter", SubmitMessage, Some("Composer")),
         KeyBinding::new("ctrl-r", RecoverDraft, None),
+        KeyBinding::new("enter", SearchSubmit, Some("Search")),
+        KeyBinding::new("escape", SearchEscape, Some("Search")),
+        KeyBinding::new("up", SearchUp, Some("Search")),
+        KeyBinding::new("down", SearchDown, Some("Search")),
+        KeyBinding::new("backspace", Backspace, Some("Search")),
+        KeyBinding::new("delete", Delete, Some("Search")),
+        KeyBinding::new("left", Left, Some("Search")),
+        KeyBinding::new("right", Right, Some("Search")),
+        KeyBinding::new("home", Home, Some("Search")),
+        KeyBinding::new("end", End, Some("Search")),
+        KeyBinding::new("shift-left", SelectLeft, Some("Search")),
+        KeyBinding::new("shift-right", SelectRight, Some("Search")),
+        KeyBinding::new("ctrl-a", SelectAll, Some("Search")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
@@ -1829,5 +2334,89 @@ mod tests {
         assert_eq!(initials("Design systems"), "DS");
         assert_eq!(initials("Alex"), "AL");
         assert_eq!(initials("  "), "?");
+    }
+
+    fn conversation(value: &str, title: &str, preview: &str) -> ConversationItem {
+        ConversationItem {
+            id: ConversationId::new(bloom_domain::TransportId::new("test").unwrap(), value)
+                .unwrap(),
+            title: title.to_string(),
+            preview: preview.to_string(),
+            time: "10:18".to_string(),
+            participant_count: 2,
+        }
+    }
+
+    #[test]
+    fn search_matches_title_and_preview_case_insensitively_with_trimmed_query() {
+        let conversations = vec![
+            conversation(
+                "weekend@example.invalid",
+                "Weekend crew",
+                "Maya: I'll check the tide times tonight",
+            ),
+            conversation(
+                "design@example.invalid",
+                "Design systems",
+                "Spacing tokens are ready",
+            ),
+            conversation(
+                "field@example.invalid",
+                "Field notes",
+                "Colors from the harbor walk",
+            ),
+        ];
+        let ids = |matches: Vec<&ConversationItem>| {
+            matches
+                .into_iter()
+                .map(|item| item.id.value().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(matching_conversations(&conversations, "  TIDE  ")),
+            vec!["weekend@example.invalid"]
+        );
+        assert_eq!(
+            ids(matching_conversations(&conversations, "WEEKEND")),
+            vec!["weekend@example.invalid"]
+        );
+        assert_eq!(
+            ids(matching_conversations(&conversations, "tokens")),
+            vec!["design@example.invalid"]
+        );
+        assert!(matching_conversations(&conversations, "missing").is_empty());
+    }
+
+    #[test]
+    fn search_empty_and_whitespace_queries_show_no_results() {
+        let conversations = vec![conversation(
+            "weekend@example.invalid",
+            "Weekend crew",
+            "Maya: I'll check the tide times tonight",
+        )];
+        assert!(matching_conversations(&conversations, "").is_empty());
+        assert!(matching_conversations(&conversations, "   ").is_empty());
+        assert_eq!(selected_result_index(0, 0), None);
+        assert_eq!(selected_result_index(4, 2), Some(1));
+    }
+
+    #[test]
+    fn search_selection_steps_and_wraps_without_underflow() {
+        assert_eq!(step_selection(0, 3, 1), 1);
+        assert_eq!(step_selection(2, 3, 1), 0);
+        assert_eq!(step_selection(0, 3, -1), 2);
+        assert_eq!(step_selection(9, 3, 0), 2);
+        assert_eq!(step_selection(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn home_editor_handoff_uses_search_query_only_while_home_is_active() {
+        assert_eq!(
+            editor_target_text(false, "tide", "draft for alice"),
+            "draft for alice"
+        );
+        assert_eq!(editor_target_text(true, "tide", "draft for alice"), "tide");
+        assert_eq!(editor_target_text(true, "", "draft for alice"), "");
+        assert_eq!(editor_target_text(false, "", ""), "");
     }
 }
