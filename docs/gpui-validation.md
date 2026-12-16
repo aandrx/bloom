@@ -22,7 +22,7 @@ real daemon.
 | --- | --- | --- |
 | Presented-frame timing | Blocked | GPUI 0.2.2 exposes no presented-frame callback or compositor presentation timestamp. |
 | Manual IME and selection validation | Not validated manually; synthetic editor tests added | No input method service or input-injection tool is available in this session; seven EditorState selection/marked-text tests now cover the logic, but manual platform validation did not happen. |
-| Accessibility | Blocked | GPUI 0.2.2 has no accessibility/AT-SPI implementation or API; the running app did not appear in the AT-SPI registry. |
+| Accessibility | Blocked for platform semantics; app-level contrast added | GPUI 0.2.2 has no AT-SPI/accessibility API and the running app did not appear in the AT-SPI registry; a High contrast theme and `NO_COLOR` startup were added with tested contrast ratios. |
 | Comparison against `design/previews/gpui-*.png` | Performed; thread, home/search, grouping and background follow-ups landed | Desktop/mobile thread, home/landing, local search, collapsible Group/Direct sections, new-chat control (opens home/search) and custom background picker/drop now follow the preview structure; exact Friends/Family/Studio folder names, actual new-conversation creation and exact artwork remain absent. |
 | Packaging review | Performed; follow-up landed | Install/wrapper/doctor/staging, CI and third-party notices now cover GPUI; legal/licensing review remains open and the client remains unsupported. |
 
@@ -237,7 +237,13 @@ GPUI 0.2.2 has no accessibility implementation to bind to:
 The GPUI client exposes no screen-reader semantics, roles, names, states or
 actions. This gate is blocked on upstream toolkit support (or a different
 toolkit); local application code cannot make the current GPUI 0.2.2 window
-accessible. GPUI 0.3.0 adds AccessKit/AccessKit-Unix support on the Linux
+accessible. App-level visual accessibility was improved without claiming
+platform support: the theme toggle now cycles Dark -> Light -> High contrast,
+nonempty `NO_COLOR` starts in High contrast, and WCAG relative-luminance tests
+require at least 4.5:1 primary/error contrast and 3:1 muted contrast (High
+contrast primary text reaches 21:1; dark 12.97:1, light 15.06:1). A synthetic
+niri capture of `NO_COLOR=1` confirmed the high-contrast surface and overlays.
+GPUI 0.3.0 adds AccessKit/AccessKit-Unix support on the Linux
 Wayland/X11 backends, but a local compatibility probe showed
 `gpui-macros 0.3.0` fails to compile on the pinned Rust 1.97.1 toolchain
 (`trim_prefix_suffix` is still unstable, E0658), and 0.3.0 also splits the Linux

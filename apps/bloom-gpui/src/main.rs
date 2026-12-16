@@ -67,13 +67,15 @@ actions!(
 enum Theme {
     Dark,
     Light,
+    HighContrast,
 }
 
 impl Theme {
     fn toggled(self) -> Self {
         match self {
             Theme::Dark => Theme::Light,
-            Theme::Light => Theme::Dark,
+            Theme::Light => Theme::HighContrast,
+            Theme::HighContrast => Theme::Dark,
         }
     }
 
@@ -81,7 +83,20 @@ impl Theme {
         match self {
             Theme::Dark => "Dark",
             Theme::Light => "Light",
+            Theme::HighContrast => "High contrast",
         }
+    }
+}
+
+fn no_color_from(value: Option<std::ffi::OsString>) -> bool {
+    value.is_some_and(|value| !value.is_empty())
+}
+
+fn startup_theme(no_color: Option<std::ffi::OsString>) -> Theme {
+    if no_color_from(no_color) {
+        Theme::HighContrast
+    } else {
+        Theme::Dark
     }
 }
 
@@ -182,6 +197,37 @@ fn palette(theme: Theme) -> Palette {
             background_overlay_top: 0xf7f8fcb3,
             background_overlay_bottom: 0xf7f8fcf7,
         },
+        Theme::HighContrast => Palette {
+            window_bg: 0x000000,
+            sidebar_bg: 0x000000,
+            chat_bg: 0x000000,
+            raised_bg: 0x101010,
+            border: 0xffffff,
+            text: 0xffffff,
+            muted: 0xd0d0d0,
+            subtle: 0xe0e0e0,
+            accent: 0xffff00,
+            accent_text: 0x000000,
+            blue: 0x66d9ff,
+            cyan: 0x00ffff,
+            selected_bg: 0xffff0033,
+            outgoing_bg: 0x1a1a1a,
+            outgoing_border: 0xffff00aa,
+            composer_bg: 0x000000,
+            composer_border: 0xffff00cc,
+            input_bg: 0x000000,
+            button_bg: 0x1f1f1f,
+            avatar_bg: 0xffff00,
+            avatar_text: 0x000000,
+            error: 0xff8080,
+            selection: 0xffff0080,
+            glow_blue: 0x66d9ff12,
+            glow_cyan: 0x00ffff10,
+            glow_lavender: 0xffff000c,
+            ridge: 0xffffff10,
+            background_overlay_top: 0x000000e6,
+            background_overlay_bottom: 0x000000fa,
+        },
     }
 }
 
@@ -281,10 +327,10 @@ struct BloomGpuiView {
 }
 
 impl BloomGpuiView {
-    fn new(commands: UnboundedSender<BridgeCommand>, cx: &mut Context<Self>) -> Self {
+    fn new(commands: UnboundedSender<BridgeCommand>, theme: Theme, cx: &mut Context<Self>) -> Self {
         Self {
             state: ClientState::default(),
-            theme: Theme::Dark,
+            theme,
             commands,
             list_state: ListState::new(0, ListAlignment::Bottom, px(TRANSCRIPT_LIST_OVERDRAW)),
             transcript_fingerprint: 0,
@@ -2737,6 +2783,7 @@ fn bind_keys(cx: &mut App) {
 fn open_view_window(
     cx: &mut App,
     commands: UnboundedSender<BridgeCommand>,
+    theme: Theme,
 ) -> gpui::WindowHandle<BloomGpuiView> {
     let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
     let window = cx
@@ -2751,7 +2798,7 @@ fn open_view_window(
                 app_id: Some("dev.bloom.gpui".to_string()),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| BloomGpuiView::new(commands, cx)),
+            move |_, cx| cx.new(|cx| BloomGpuiView::new(commands, theme, cx)),
         )
         .expect("failed to open GPUI window");
     window
@@ -2766,9 +2813,10 @@ fn open_view_window(
 fn run_window(socket: PathBuf) {
     let bridge = Bridge::spawn(socket);
     let commands = bridge.command_sender();
+    let theme = startup_theme(std::env::var_os("NO_COLOR"));
     Application::new().run(move |cx: &mut App| {
         bind_keys(cx);
-        let window = open_view_window(cx, commands);
+        let window = open_view_window(cx, commands, theme);
         let mut bridge = bridge;
         window
             .update(cx, |_view, _window, cx| {
@@ -2825,9 +2873,11 @@ mod tests {
     #[test]
     fn palettes_are_distinct_and_theme_toggles() {
         assert_eq!(Theme::Dark.toggled(), Theme::Light);
-        assert_eq!(Theme::Light.toggled(), Theme::Dark);
+        assert_eq!(Theme::Light.toggled(), Theme::HighContrast);
+        assert_eq!(Theme::HighContrast.toggled(), Theme::Dark);
         let dark = palette(Theme::Dark);
         let light = palette(Theme::Light);
+        let high_contrast = palette(Theme::HighContrast);
         assert_eq!(dark.window_bg, 0x11111b);
         assert_eq!(dark.sidebar_bg, 0x181825);
         assert_eq!(dark.raised_bg, 0x1e1e2e);
@@ -2837,9 +2887,108 @@ mod tests {
         assert_eq!(dark.accent, 0xb4befe);
         assert_eq!(dark.blue, 0x89b4fa);
         assert_eq!(dark.cyan, 0x89dceb);
+        assert_eq!(light.window_bg, 0xf4f5fa);
+        assert_eq!(light.text, 0x1e1e2e);
+        assert_eq!(high_contrast.window_bg, 0x000000);
+        assert_eq!(high_contrast.text, 0xffffff);
         assert_ne!(dark.chat_bg, light.chat_bg);
         assert_ne!(dark.text, light.text);
         assert_ne!(dark.background_overlay_top, light.background_overlay_top);
+        assert_ne!(
+            high_contrast.background_overlay_top,
+            dark.background_overlay_top
+        );
+        assert_ne!(
+            high_contrast.background_overlay_top,
+            light.background_overlay_top
+        );
+    }
+
+    #[test]
+    fn theme_toggle_cycles_all_three_themes_with_honest_labels() {
+        let mut theme = Theme::Dark;
+        let mut labels = Vec::new();
+        for _ in 0..3 {
+            labels.push(theme.label());
+            theme = theme.toggled();
+        }
+        assert_eq!(theme, Theme::Dark);
+        assert_eq!(labels, ["Dark", "Light", "High contrast"]);
+        assert_eq!(Theme::HighContrast.label(), "High contrast");
+    }
+
+    #[test]
+    fn no_color_startup_uses_high_contrast_only_when_nonempty() {
+        use std::ffi::OsString;
+
+        assert!(!no_color_from(None));
+        assert!(!no_color_from(Some(OsString::new())));
+        assert!(no_color_from(Some(OsString::from("1"))));
+        assert!(no_color_from(Some(OsString::from("0"))));
+        assert_eq!(startup_theme(None), Theme::Dark);
+        assert_eq!(startup_theme(Some(OsString::new())), Theme::Dark);
+        assert_eq!(
+            startup_theme(Some(OsString::from("1"))),
+            Theme::HighContrast
+        );
+    }
+
+    fn relative_luminance(hex: u32) -> f64 {
+        let channels = [(hex >> 16) & 0xff, (hex >> 8) & 0xff, hex & 0xff];
+        let linear = |channel: u32| {
+            let value = channel as f64 / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(channels[0]) + 0.7152 * linear(channels[1]) + 0.0722 * linear(channels[2])
+    }
+
+    fn contrast_ratio(foreground: u32, background: u32) -> f64 {
+        let first = relative_luminance(foreground);
+        let second = relative_luminance(background);
+        let (lighter, darker) = if first >= second {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[test]
+    fn theme_contrast_ratios_meet_wcag_thresholds() {
+        assert!((contrast_ratio(0xffffff, 0x000000) - 21.0).abs() < 0.001);
+        for theme in [Theme::Dark, Theme::Light, Theme::HighContrast] {
+            let p = palette(theme);
+            for background in [p.window_bg, p.chat_bg, p.sidebar_bg, p.raised_bg] {
+                assert!(
+                    contrast_ratio(p.text, background) >= 4.5,
+                    "{theme:?} primary text contrast on {background:#08x}"
+                );
+                assert!(
+                    contrast_ratio(p.muted, background) >= 3.0,
+                    "{theme:?} muted text contrast on {background:#08x}"
+                );
+                assert!(
+                    contrast_ratio(p.error, background) >= 4.5,
+                    "{theme:?} error text contrast on {background:#08x}"
+                );
+            }
+            for surface in [p.composer_bg, p.input_bg, p.button_bg, p.outgoing_bg] {
+                assert!(
+                    contrast_ratio(p.text, surface) >= 4.5,
+                    "{theme:?} text contrast on surface {surface:#08x}"
+                );
+            }
+            assert!(contrast_ratio(p.accent_text, p.accent) >= 4.5);
+            assert!(contrast_ratio(p.avatar_text, p.avatar_bg) >= 4.5);
+        }
+        let high_contrast = palette(Theme::HighContrast);
+        assert!(contrast_ratio(high_contrast.text, high_contrast.window_bg) >= 7.0);
+        assert!((high_contrast.background_overlay_top & 0xff) >= 0xd0);
+        assert!((high_contrast.background_overlay_bottom & 0xff) >= 0xf0);
     }
 
     #[test]

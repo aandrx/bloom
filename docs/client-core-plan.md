@@ -231,8 +231,10 @@ comparison against `design/previews/gpui-*.png`, and packaging review. See
       no input method service or input-injection tool. Seven `EditorState`
       selection/marked-text/UTF-16 tests now cover the synthetic logic, but
       platform behaviour remains unverified.
-- [ ] Accessibility: blocked because GPUI 0.2.2 has no accessibility/AT-SPI API
-      or semantics, and the running app did not appear in the AT-SPI registry.
+- [ ] Accessibility: blocked for platform semantics because GPUI 0.2.2 has no
+      accessibility/AT-SPI API and the running app did not appear in the AT-SPI
+      registry. App-level High contrast theme cycling, `NO_COLOR` startup and
+      tested WCAG contrast ratios (53 GPUI tests) have been added.
 - [ ] Comparison against `design/previews/gpui-*.png`: performed with synthetic
       captures; follow-ups now match the desktop/mobile thread structure,
       palette, avatars, centered transcript, floating composer, home/landing
