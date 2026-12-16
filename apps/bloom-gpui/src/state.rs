@@ -38,6 +38,10 @@ impl ClientState {
                 }
                 applied
             }
+            BridgeUpdate::Conversations(conversations) => {
+                self.send.observe_conversations(&conversations);
+                self.model.apply_conversations(&conversations)
+            }
             BridgeUpdate::Message {
                 conversation_id,
                 message,
@@ -51,6 +55,36 @@ impl ClientState {
                     .finish_send_receipt(attempt, Some(conversation), result);
                 true
             }
+            BridgeUpdate::StartFinished {
+                attempt,
+                result,
+                resolved,
+                ..
+            } => {
+                match result {
+                    Err(failure) => {
+                        self.send.finish_start_receipt(attempt, Err(failure));
+                    }
+                    Ok(message_id) => {
+                        self.send.finish_start_receipt(attempt, Ok(message_id));
+                        if let Some((target, snapshot)) = resolved {
+                            let navigated = self.send.complete_start_navigation(target.clone());
+                            self.send.observe_conversations(&snapshot.conversations);
+                            if navigated.is_some() {
+                                let conversations = snapshot.conversations.clone();
+                                if self.model.apply_snapshot(snapshot) {
+                                    self.send.set_selected(self.model.selected.clone());
+                                } else {
+                                    self.model.apply_conversations(&conversations);
+                                }
+                            } else {
+                                self.model.apply_conversations(&snapshot.conversations);
+                            }
+                        }
+                    }
+                }
+                true
+            }
             BridgeUpdate::Failed(message) => self.model.apply_update(BridgeUpdate::Failed(message)),
         }
     }
@@ -58,7 +92,7 @@ impl ClientState {
     /// Mark a listed conversation selected and bind the composer to its draft.
     pub fn select(&mut self, id: ConversationId) -> bool {
         if self.model.begin_select(id.clone()) {
-            self.send.set_selected(Some(id));
+            self.send.select_conversation(id);
             true
         } else {
             false

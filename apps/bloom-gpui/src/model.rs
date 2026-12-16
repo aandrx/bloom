@@ -153,9 +153,13 @@ impl ClientModel {
                 conversation_id,
                 message,
             } => self.apply_message(conversation_id, message),
+            crate::bridge::BridgeUpdate::Conversations(conversations) => {
+                self.apply_conversations(&conversations)
+            }
             crate::bridge::BridgeUpdate::Readiness(_)
             | crate::bridge::BridgeUpdate::Session(_)
-            | crate::bridge::BridgeUpdate::SendFinished { .. } => false,
+            | crate::bridge::BridgeUpdate::SendFinished { .. }
+            | crate::bridge::BridgeUpdate::StartFinished { .. } => false,
             crate::bridge::BridgeUpdate::Failed(message) => {
                 self.error = Some(message);
                 self.loading = false;
@@ -192,6 +196,28 @@ impl ClientModel {
             conversation.time = time_label(Some(message.created_at));
         }
         true
+    }
+
+    /// Refresh the conversation list and previews without disturbing the open
+    /// transcript or selection. Used for event-driven metadata refreshes.
+    pub fn apply_conversations(&mut self, conversations: &[Conversation]) -> bool {
+        self.conversation_meta = conversations
+            .iter()
+            .map(|conversation| (conversation.id.clone(), conversation.clone()))
+            .collect();
+        let items: Vec<ConversationItem> = conversations.iter().map(conversation_item).collect();
+        let changed = items != self.conversations;
+        self.conversations = items;
+        if let Some(selected) = &self.selected {
+            if let Some(conversation) = self
+                .conversations
+                .iter()
+                .find(|conversation| &conversation.id == selected)
+            {
+                self.visible_title = Some(conversation.title.clone());
+            }
+        }
+        changed
     }
 
     /// Mark a listed conversation selected and clear the stale transcript until

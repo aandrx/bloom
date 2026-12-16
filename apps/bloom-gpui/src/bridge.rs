@@ -6,7 +6,9 @@
 
 use bloom_client::daemon::{self, ConnectionState, Snapshot, SnapshotRequest};
 use bloom_client::outbox::SendFailure;
-use bloom_domain::{ConversationId, Message, MessageId, MessagePart, OutgoingBody, SessionState};
+use bloom_domain::{
+    Conversation, ConversationId, Message, MessageId, MessagePart, OutgoingBody, SessionState,
+};
 use bloom_ipc::client::BloomClient;
 use bloom_ipc::{EventKind, ReadinessSnapshot};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
@@ -22,6 +24,11 @@ pub enum BridgeCommand {
         conversation: ConversationId,
         body: String,
     },
+    StartConversation {
+        attempt: u64,
+        address: String,
+        body: String,
+    },
     Shutdown,
 }
 
@@ -31,6 +38,7 @@ pub enum BridgeUpdate {
     Readiness(ReadinessSnapshot),
     Session(SessionState),
     Snapshot(Snapshot),
+    Conversations(Vec<Conversation>),
     Message {
         conversation_id: ConversationId,
         message: Message,
@@ -39,6 +47,12 @@ pub enum BridgeUpdate {
         attempt: u64,
         conversation: ConversationId,
         result: Result<MessageId, SendFailure>,
+    },
+    StartFinished {
+        attempt: u64,
+        address: String,
+        result: Result<MessageId, SendFailure>,
+        resolved: Option<(ConversationId, Snapshot)>,
     },
     Failed(String),
 }
@@ -79,6 +93,16 @@ impl Bridge {
             .unbounded_send(BridgeCommand::Send {
                 attempt,
                 conversation,
+                body,
+            })
+            .is_ok()
+    }
+
+    pub fn start_conversation(&self, attempt: u64, address: String, body: String) -> bool {
+        self.commands
+            .unbounded_send(BridgeCommand::StartConversation {
+                attempt,
+                address,
                 body,
             })
             .is_ok()
@@ -145,6 +169,27 @@ fn run_worker(
 
         if let Ok(mut stream) = client.subscribe().await {
             let event_updates = updates.clone();
+            let (refresh_tx, mut refresh_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let refresh_client = client.clone();
+            let refresh_updates = updates.clone();
+            // Conversation-list refreshes run off the event loop so a slow list
+            // read never delays Message/Readiness/Session delivery. The worker
+            // is single-flight and coalesces bursts while a fetch is in flight,
+            // keeping refresh results ordered.
+            tokio::spawn(async move {
+                while refresh_rx.recv().await.is_some() {
+                    while refresh_rx.try_recv().is_ok() {}
+                    let update = match daemon::conversations(&refresh_client).await {
+                        Ok(conversations) => BridgeUpdate::Conversations(conversations),
+                        Err(error) => BridgeUpdate::Failed(format!(
+                            "Conversation list refresh failed: {error}"
+                        )),
+                    };
+                    if refresh_updates.unbounded_send(update).is_err() {
+                        break;
+                    }
+                }
+            });
             tokio::spawn(async move {
                 while let Ok(event) = stream.next().await {
                     let update = match event.event {
@@ -156,6 +201,10 @@ fn run_worker(
                             conversation_id,
                             message,
                         },
+                        EventKind::ConversationsChanged => {
+                            let _ = refresh_tx.send(());
+                            continue;
+                        }
                         EventKind::Session { state } => BridgeUpdate::Session(state),
                         EventKind::Readiness { snapshot } => BridgeUpdate::Readiness(snapshot),
                         _ => continue,
@@ -205,10 +254,130 @@ fn run_worker(
                         });
                     });
                 }
+                BridgeCommand::StartConversation {
+                    attempt,
+                    address,
+                    body,
+                } => {
+                    let start_client = client.clone();
+                    let start_updates = updates.clone();
+                    tokio::spawn(async move {
+                        let result = start_client
+                            .start_conversation(
+                                address.clone(),
+                                OutgoingBody {
+                                    parts: vec![MessagePart::Text(body)],
+                                },
+                            )
+                            .await;
+                        match result {
+                            Ok(message_id) => {
+                                let resolved = resolve_started_conversation(
+                                    &start_client,
+                                    &address,
+                                    &message_id,
+                                )
+                                .await;
+                                let _ = start_updates.unbounded_send(BridgeUpdate::StartFinished {
+                                    attempt,
+                                    address,
+                                    result: Ok(message_id),
+                                    resolved,
+                                });
+                            }
+                            Err(error) => {
+                                let _ = start_updates.unbounded_send(BridgeUpdate::StartFinished {
+                                    attempt,
+                                    address,
+                                    result: Err(SendFailure::from(error)),
+                                    resolved: None,
+                                });
+                            }
+                        }
+                    });
+                }
                 BridgeCommand::Shutdown => break,
             }
         }
     });
+}
+
+fn normalize_address_key(value: &str) -> String {
+    let mut trimmed = value.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("mailto:") {
+        trimmed = &trimmed[7..];
+    } else if lower.starts_with("tel:") {
+        trimmed = &trimmed[4..];
+    }
+    let trimmed = trimmed.trim();
+    if trimmed.contains('@') {
+        return trimmed.to_ascii_lowercase();
+    }
+    let digits: String = trimmed
+        .chars()
+        .filter(|character| character.is_ascii_digit())
+        .collect();
+    if digits.len() >= 7 {
+        format!("+{digits}")
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+fn conversation_matches_address(conversation: &Conversation, address: &str) -> bool {
+    let key = normalize_address_key(address);
+    if key.is_empty() {
+        return false;
+    }
+    if normalize_address_key(conversation.id.value()) == key {
+        return true;
+    }
+    if conversation
+        .aliases
+        .iter()
+        .any(|alias| normalize_address_key(alias.value()) == key)
+    {
+        return true;
+    }
+    conversation
+        .participants
+        .iter()
+        .filter(|participant| !participant.is_me)
+        .any(|participant| normalize_address_key(participant.handle.value()) == key)
+}
+
+/// Resolve the conversation created or reused by `start_conversation` without
+/// inventing an id format. The address narrows the candidate list; the returned
+/// message id confirms the exact conversation in its latest history. A fresh
+/// snapshot then carries the authoritative list, preview and transcript.
+async fn resolve_started_conversation(
+    client: &BloomClient,
+    address: &str,
+    message_id: &MessageId,
+) -> Option<(ConversationId, Snapshot)> {
+    let conversations = client.list_conversations().await.ok()?;
+    let mut target = None;
+    for conversation in conversations
+        .iter()
+        .filter(|conversation| conversation_matches_address(conversation, address))
+    {
+        let Ok(history) = client
+            .history(conversation.id.clone(), daemon::HISTORY_LIMIT)
+            .await
+        else {
+            continue;
+        };
+        if history.iter().any(|message| message.id() == message_id) {
+            target = Some(conversation.id.clone());
+            break;
+        }
+    }
+    let target = target?;
+    let snapshot = daemon::snapshot(client, Some(target.clone()).into())
+        .await
+        .ok()?;
+    Some((target, snapshot))
 }
 
 #[cfg(test)]

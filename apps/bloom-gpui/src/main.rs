@@ -15,7 +15,7 @@ use bloom_domain::ConversationId;
 use bloom_gpui::args::{parse_args, usage, Launch};
 use bloom_gpui::bridge::{Bridge, BridgeCommand, BridgeUpdate};
 use bloom_gpui::model::{ConversationCategory, ConversationItem, MessageItem};
-use bloom_gpui::send::UNCERTAIN_NOTICE;
+use bloom_gpui::send::{NewChatPrompt, SendTarget, UNCERTAIN_NOTICE};
 use bloom_gpui::state::ClientState;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
@@ -60,6 +60,7 @@ actions!(
         SearchEscape,
         SearchUp,
         SearchDown,
+        CancelNewChat,
     ]
 );
 
@@ -318,6 +319,7 @@ struct BloomGpuiView {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     show_home: bool,
+    new_chat_from_home: bool,
     search_query: String,
     search_selected: usize,
     collapsed_sections: [bool; 2],
@@ -339,6 +341,7 @@ impl BloomGpuiView {
             last_layout: None,
             last_bounds: None,
             show_home: false,
+            new_chat_from_home: false,
             search_query: String::new(),
             search_selected: 0,
             collapsed_sections: [false; 2],
@@ -366,6 +369,7 @@ impl BloomGpuiView {
     fn select_conversation(&mut self, id: ConversationId, cx: &mut Context<Self>) {
         if self.state.select(id.clone()) {
             self.show_home = false;
+            self.new_chat_from_home = false;
             self.search_query.clear();
             self.search_selected = 0;
             self.sync_editor();
@@ -377,7 +381,16 @@ impl BloomGpuiView {
     }
 
     fn apply_update(&mut self, update: BridgeUpdate) -> bool {
+        let was_new_chat = self.state.send.in_new_chat();
         let changed = self.state.apply_update(update);
+        if was_new_chat && !self.state.send.in_new_chat() {
+            self.show_home = false;
+            self.new_chat_from_home = false;
+            self.search_query.clear();
+            self.search_selected = 0;
+            self.transcript_fingerprint = 0;
+            self.list_state.reset(self.state.model.transcript.len());
+        }
         self.sync_editor();
         changed
     }
@@ -470,13 +483,52 @@ impl BloomGpuiView {
         }
     }
 
-    fn new_chat_clicked(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.show_home {
+    fn begin_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.send.in_new_chat() {
             self.focus_handle.focus(window);
             cx.notify();
-        } else {
-            self.open_home(window, cx);
+            return;
         }
+        self.new_chat_from_home = self.show_home;
+        self.show_home = false;
+        self.search_selected = 0;
+        self.state.send.begin_new_chat();
+        self.sync_editor();
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    fn new_chat_clicked(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_new_chat(window, cx);
+    }
+
+    fn cancel_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.send.cancel_new_chat() {
+            self.show_home = self.new_chat_from_home;
+            self.new_chat_from_home = false;
+            self.search_selected = 0;
+            self.sync_editor();
+            self.focus_handle.focus(window);
+            cx.notify();
+        }
+    }
+
+    fn cancel_new_chat_clicked(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_new_chat(window, cx);
+    }
+
+    fn cancel_new_chat_action(
+        &mut self,
+        _: &CancelNewChat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_new_chat(window, cx);
     }
 
     fn apply_background_path(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
@@ -626,19 +678,38 @@ impl BloomGpuiView {
     }
 
     fn submit_current(&mut self, cx: &mut Context<Self>) {
-        if let Some(request) = self.state.send.submit() {
-            self.sync_editor();
-            let _ = self.commands.unbounded_send(BridgeCommand::Send {
-                attempt: request.attempt,
-                conversation: request.conversation,
-                body: request.body,
-            });
+        let request = self.state.send.submit();
+        self.sync_editor();
+        if let Some(request) = request {
+            match request.target {
+                SendTarget::Conversation(conversation) => {
+                    let _ = self.commands.unbounded_send(BridgeCommand::Send {
+                        attempt: request.attempt,
+                        conversation,
+                        body: request.body,
+                    });
+                }
+                SendTarget::NewChat(address) => {
+                    let _ = self
+                        .commands
+                        .unbounded_send(BridgeCommand::StartConversation {
+                            attempt: request.attempt,
+                            address,
+                            body: request.body,
+                        });
+                }
+            }
         }
         cx.notify();
     }
 
     fn recover_current(&mut self, cx: &mut Context<Self>) {
-        self.state.send.recover_deferred();
+        let recovered = self.state.send.recover_deferred();
+        if recovered && self.state.send.in_new_chat() {
+            self.show_home = false;
+            self.new_chat_from_home = false;
+            self.search_selected = 0;
+        }
         self.sync_editor();
         cx.notify();
     }
@@ -750,6 +821,8 @@ impl Render for BloomGpuiView {
         let rail = self.render_rail(&p, layout, toggle, cx);
         let pane = if self.show_home {
             self.render_home(&p, layout, window, cx).into_any_element()
+        } else if self.state.send.in_new_chat() {
+            self.render_new_chat(&p, layout, cx).into_any_element()
         } else {
             self.render_transcript(&p, layout, cx).into_any_element()
         };
@@ -1117,6 +1190,7 @@ impl BloomGpuiView {
             .on_click(cx.listener(Self::home_clicked))
             .child("Home");
 
+        let new_chat_active = self.state.send.in_new_chat();
         let new_chat_control = div()
             .id("new-chat")
             .flex()
@@ -1125,12 +1199,16 @@ impl BloomGpuiView {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(p.button_bg))
+            .bg(if new_chat_active {
+                rgba(p.selected_bg)
+            } else {
+                rgb(p.button_bg)
+            })
             .border_1()
-            .border_color(rgb(p.border))
+            .border_color(rgb(if new_chat_active { p.accent } else { p.border }))
             .text_size(px(14.))
             .line_height(px(16.))
-            .text_color(rgb(p.text))
+            .text_color(rgb(if new_chat_active { p.accent } else { p.text }))
             .cursor_pointer()
             .on_click(cx.listener(Self::new_chat_clicked))
             .child("+");
@@ -1732,7 +1810,7 @@ impl BloomGpuiView {
                 div()
                     .text_xs()
                     .text_color(rgb(p.muted))
-                    .child("Search is local: it checks only the conversation titles and recent previews loaded in this window. New chat opens this search view; sending stays in existing conversations."),
+                    .child("Search is local: it checks only the conversation titles and recent previews loaded in this window. New chat starts a conversation from a recipient address."),
             )
             .child(div().pt_2().child(search))
             .child(results_area)
@@ -1766,6 +1844,121 @@ impl BloomGpuiView {
             )
     }
 
+    fn render_new_chat(
+        &self,
+        p: &Palette,
+        layout: LayoutMode,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mobile = layout.is_mobile();
+        let horizontal_pad = if mobile { px(16.) } else { px(24.) };
+        let vertical_pad = if mobile { px(12.) } else { px(24.) };
+        let (step, copy) = match self.state.send.new_chat_prompt() {
+            Some(NewChatPrompt::Recipient) => (
+                "STEP 1 OF 2 · RECIPIENT",
+                "Enter a recipient address. Nothing is created or sent until you add a message."
+                    .to_string(),
+            ),
+            Some(NewChatPrompt::Body(address)) => (
+                "STEP 2 OF 2 · MESSAGE",
+                format!("Write the first message to {address}. Enter sends; Esc cancels."),
+            ),
+            None => (
+                "NEW CONVERSATION",
+                "Enter a recipient address, then a message.".to_string(),
+            ),
+        };
+        let cancel_click = cx.listener(Self::cancel_new_chat_clicked);
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .w_full()
+            .px(horizontal_pad)
+            .pt(if mobile { px(12.) } else { px(18.) })
+            .pb_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("New conversation"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(p.muted))
+                            .truncate()
+                            .child(step),
+                    ),
+            )
+            .child(
+                div()
+                    .id("cancel-new-chat")
+                    .flex_none()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(p.button_bg))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .text_xs()
+                    .text_color(rgb(p.text))
+                    .cursor_pointer()
+                    .on_click(cancel_click)
+                    .child("Cancel"),
+            );
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .px(horizontal_pad)
+            .py(vertical_pad)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w_full()
+                    .max_w(px(THREAD_MAX_WIDTH))
+                    .child(div().text_xs().text_color(rgb(p.accent)).child(step))
+                    .child(
+                        div()
+                            .text_size(px(if mobile { 24. } else { 32. }))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Who are you writing to?"),
+                    )
+                    .child(div().text_sm().text_color(rgb(p.subtle)).child(copy)),
+            );
+        div()
+            .relative()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .bg(rgb(p.chat_bg))
+            .child(render_thread_background(
+                p,
+                self.custom_background.as_deref(),
+            ))
+            .child(header)
+            .child(body)
+            .child(self.render_composer(p, layout, cx))
+    }
+
     fn render_composer(
         &self,
         p: &Palette,
@@ -1794,15 +1987,22 @@ impl BloomGpuiView {
         }
         if send.deferred_front().is_some() {
             status_lines.push((
-                "Failed draft saved; Ctrl+R or Recover restores it in the original chat.".into(),
+                "Failed draft saved; Ctrl+R or Recover restores it in its original context.".into(),
                 p.muted,
             ));
         }
 
+        let prompt = send.new_chat_prompt();
         let draft_empty = send.active_draft().trim().is_empty();
         let sending = send.pending_send_attempt().is_some();
         let send_enabled = !draft_empty && !sending;
-        let send_label = if sending { "Sending..." } else { "Send" };
+        let send_label = if sending {
+            "Sending..."
+        } else if matches!(prompt, Some(NewChatPrompt::Recipient)) {
+            "Next"
+        } else {
+            "Send"
+        };
         let send_click = cx.listener(Self::submit_clicked);
         let recover_click = cx.listener(Self::recover_clicked);
 
@@ -1826,6 +2026,7 @@ impl BloomGpuiView {
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::submit_action))
+            .on_action(cx.listener(Self::cancel_new_chat_action))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -1835,16 +2036,31 @@ impl BloomGpuiView {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .child(
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down));
+        if let Some(prompt) = &prompt {
+            let label = match prompt {
+                NewChatPrompt::Recipient => "To".to_string(),
+                NewChatPrompt::Body(address) => format!("To: {address}"),
+            };
+            composer = composer.child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(24.))
-                    .text_size(px(14.))
-                    .line_height(px(22.))
-                    .child(TextElement { input: cx.entity() }),
+                    .flex_none()
+                    .max_w(px(180.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(rgb(p.muted))
+                    .child(label),
             );
+        }
+        composer = composer.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(px(24.))
+                .text_size(px(14.))
+                .line_height(px(22.))
+                .child(TextElement { input: cx.entity() }),
+        );
 
         if send.deferred_front().is_some() {
             composer = composer.child(
@@ -1906,7 +2122,16 @@ impl BloomGpuiView {
                     .child(composer)
                     .child(status)
                     .child(div().text_xs().text_color(rgb(p.subtle)).child(
-                        "Enter sends · Ctrl+R recovers · no daemon draft writes · one send at a time",
+                        if prompt.is_some() {
+                            match prompt {
+                                Some(NewChatPrompt::Recipient) => {
+                                    "Enter continues to the message · Esc cancels · no daemon draft writes"
+                                }
+                                _ => "Enter sends to this address · Esc cancels · no daemon draft writes · one send at a time",
+                            }
+                        } else {
+                            "Enter sends · Ctrl+R recovers · no daemon draft writes · one send at a time"
+                        },
                     )),
             )
     }
@@ -2544,14 +2769,16 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (
-                SharedString::from(if input.show_home {
-                    "Search chats..."
-                } else {
-                    "Write a message..."
-                }),
-                rgb(p.subtle).into(),
-            )
+            let placeholder = if input.show_home {
+                "Search chats..."
+            } else {
+                match input.state.send.new_chat_prompt() {
+                    Some(NewChatPrompt::Recipient) => "Recipient address...",
+                    Some(NewChatPrompt::Body(_)) => "Message...",
+                    None => "Write a message...",
+                }
+            };
+            (SharedString::from(placeholder), rgb(p.subtle).into())
         } else {
             (SharedString::from(content), rgb(p.text).into())
         };
@@ -2801,6 +3028,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", ToggleHome, None),
         KeyBinding::new("cmd-k", ToggleHome, None),
         KeyBinding::new("enter", SubmitMessage, Some("Composer")),
+        KeyBinding::new("escape", CancelNewChat, Some("Composer")),
         KeyBinding::new("ctrl-r", RecoverDraft, None),
         KeyBinding::new("enter", SearchSubmit, Some("Search")),
         KeyBinding::new("escape", SearchEscape, Some("Search")),

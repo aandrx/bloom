@@ -23,7 +23,7 @@ real daemon.
 | Presented-frame timing | Blocked | GPUI 0.2.2 exposes no presented-frame callback or compositor presentation timestamp. |
 | Manual IME and selection validation | Not validated manually; synthetic editor tests added | No input method service or input-injection tool is available in this session; seven EditorState selection/marked-text tests now cover the logic, but manual platform validation did not happen. |
 | Accessibility | Blocked for platform semantics; app-level contrast added | GPUI 0.2.2 has no AT-SPI/accessibility API and the running app did not appear in the AT-SPI registry; a High contrast theme and `NO_COLOR` startup were added with tested contrast ratios. |
-| Comparison against `design/previews/gpui-*.png` | Performed; thread, home/search, grouping and background follow-ups landed | Desktop/mobile thread, home/landing, local search, collapsible Group/Direct sections, new-chat control (opens home/search) and custom background picker/drop now follow the preview structure; exact Friends/Family/Studio folder names, actual new-conversation creation and exact artwork remain absent. |
+| Comparison against `design/previews/gpui-*.png` | Performed; thread, home/search, grouping, background and new-conversation follow-ups landed | Desktop/mobile thread, home/landing, local search, collapsible Group/Direct sections, a two-step New chat recipient/body flow with actual daemon `start_conversation` sending (synthetic tests only) and custom background picker/drop now follow the preview structure; exact Friends/Family/Studio folder names and exact artwork remain absent. |
 | Packaging review | Performed; follow-up landed | Install/wrapper/doctor/staging, CI and third-party notices now cover GPUI; legal/licensing review remains open and the client remains unsupported. |
 
 ## Actual capture and preview comparison
@@ -162,21 +162,64 @@ Rail grouping and synthetic editor coverage were added without inventing data:
   validation; multiple or unsupported files show a bounded status. Status text
   uses bounded file names, not absolute paths, and app code does not read image
   bytes.
-- A compact `+` New chat control opens the existing home/search scene with the
-  search field focused, matching the mockup's new-chat behavior; actual
-  new-conversation creation/sending remains unimplemented (GPUI sending stays
-  existing-conversation only).
+- A compact `+` New chat control now enters the new-conversation flow (the
+  earlier home/search opening was superseded by the new-conversation follow-up
+  below).
 - Synthetic niri captures of the rail controls and an applied synthetic custom
   background were reviewed. Chooser output parsing (selection, cancel, failure),
   zenity-to-kdialog fallback/preference and single-path drop selection now have
   synthetic unit tests; the actual GUI chooser and drag-drop events were not
-  launched. GPUI workspace gates pass with 56 tests (25 library, 25 binary, 6
-  synthetic fake-daemon integration), strict Clippy, formatting and build.
+  launched. GPUI workspace gates passed at this checkpoint with 56 tests (25
+  library, 25 binary, 6 synthetic fake-daemon integration), strict Clippy,
+  formatting and build.
+
+### Follow-up: new-conversation composition and sending (2026-12-15, synthetic only)
+
+- Selecting `+` New chat enters a two-step composition flow mirroring the TUI:
+  the recipient address is trimmed and confirmed without creating a conversation
+  or sending anything, then the non-empty body submits through
+  `BloomClient::start_conversation(address, OutgoingBody { parts: [Text(body)] })`.
+  Empty address or body input does not send or consume the current step. The
+  new-chat composer shows `To` / `To: address` labels, step-specific placeholders
+  and hints, a `Next`/`Send` button, a Cancel control and an `Esc` cancel/back
+  path that restores the selected chat's existing draft without losing it.
+- Draft ownership uses an explicit `DraftOwner::{Conversation, NewChat}` enum,
+  never aliasing an address to a conversation id. The shared outbox keeps
+  monotonic attempts and one in-flight text send across existing and new chats,
+  ignores stale results, never auto-retries, marks uncertainty explicitly and
+  keeps parked bodies. New-chat sends use the same readiness, engine-ready,
+  connected, session and sticky read-only gates with the TUI refusal wording;
+  the selected existing chat's blocked flag does not apply. Refusals happen
+  before IPC and leave address/body input in place.
+- On success the bridge resolves the created or reused conversation without
+  inventing an id: it filters the fresh conversation list by normalized address
+  and confirms the returned message id in the conversation's latest history,
+  then emits a fresh snapshot for selection/list/transcript update. The
+  `conversations_changed` event now triggers a conversation-list refresh, and
+  `SendFinished`/existing-conversation behavior is unchanged. Failures restore
+  the address/body in place only while the same new-chat flow and originating
+  chat still match; otherwise recovery is deferred and requires explicit
+  recovery in the original context. Switching chats cannot retarget a parked
+  new-chat body.
+- Focused unit tests in `send.rs` cover owner separation, the two-step state,
+  empty/refused input, shared single in-flight, stale results, immediate and
+  deferred failure/recovery/uncertainty and switched-chat retargeting. Synthetic
+  fake-daemon integration tests cover successful creation plus list/preview/
+  transcript/selection update, empty/refused input leaving the store unchanged,
+  `--reject-first-start` immediate restore and deferred recovery followed by an
+  explicit retry that creates exactly one message, and reusing an existing
+  address without a duplicate conversation.
+- GPUI workspace gates pass with 68 tests (32 library, 25 binary, 11 synthetic
+  fake-daemon integration), strict Clippy, formatting and build. The new-chat
+  GUI flow was exercised through the headless synthetic state/bridge path only:
+  no live engine/account, manual IME/selection, presented-frame, accessibility
+  or compositor capture validation was performed for this follow-up.
 
 Still absent from the preview comparison: the exact illustrative
 Friends/Family/Studio folder names (the daemon exposes only direct/group kinds),
-actual new-conversation creation, the exact preview artwork/illustration and
-interactive chooser/drop validation. Those remain open preview/validation gaps.
+the exact preview artwork/illustration and interactive chooser/drop validation.
+The GPUI client remains unsupported and the existing step 3 blockers above stay
+open.
 
 ## Presented-frame timing
 
@@ -343,9 +386,11 @@ resolve or explicitly accept each blocker:
    desktop session and record the result.
 3. Resolve accessibility through upstream GPUI support or a toolkit decision;
    do not call the client accessible until the platform tree exposes it.
-4. Finish preview parity for the remaining states (home/search/background,
-   folder grouping and controls) or revise the accepted design scope; the
-   desktop/mobile thread surface and avatars are now implemented.
+4. Finish preview parity for the remaining gaps (exact folder names/artwork and
+   interactive chooser/drop, plus manual validation of the new-chat flow) or
+   revise the accepted design scope; the desktop/mobile thread surface, home,
+   search, background controls, grouping and two-step new-chat flow are now
+   implemented synthetically.
 5. Finish the legal/licensing review of the expanded GPUI notice bundle and
    run a real staged-install smoke with the optional fourth binary (packaging,
    CI and notice generation code is now implemented).

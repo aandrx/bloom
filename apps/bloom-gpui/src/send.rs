@@ -23,8 +23,15 @@ pub const CLEAR_DRAFT_RECOVERY: &str = "Clear the current draft before recovery.
 pub const RETURN_TO_CHAT_RECOVERY: &str =
     "Return to the original conversation before recovering this message.";
 
-/// Draft ownership is bound to one existing conversation.
-pub type DraftOwner = ConversationId;
+/// Draft ownership is bound either to one existing conversation or to the
+/// new-conversation flow. A new-chat address is never aliased to a conversation
+/// id: `NewChat(None)` is recipient entry and `NewChat(Some(address))` is body
+/// entry for that address.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DraftOwner {
+    Conversation(ConversationId),
+    NewChat(Option<String>),
+}
 
 /// The composer is the only send origin in the GPUI client. Keeping this an
 /// explicit type avoids depending on the terminal client's focus enum.
@@ -34,11 +41,27 @@ pub enum SendOrigin {
     Composer,
 }
 
+/// The target of an accepted text send. Only existing chats carry a
+/// conversation id; new chats carry the address the daemon validates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendTarget {
+    Conversation(ConversationId),
+    NewChat(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendRequest {
     pub attempt: u64,
-    pub conversation: ConversationId,
+    pub target: SendTarget,
     pub body: String,
+}
+
+/// The current new-conversation step. Address entry never sends or creates a
+/// conversation; only body submission calls `start_conversation`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewChatPrompt {
+    Recipient,
+    Body(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,12 +70,15 @@ struct Draft {
     uncertain: bool,
 }
 
-/// Send/composer state for an existing-conversation text send.
+/// Send/composer state for existing-conversation and new-conversation sends.
 #[derive(Debug)]
 pub struct SendController {
     outbox: Outbox<DraftOwner, SendOrigin>,
     drafts: HashMap<DraftOwner, Draft>,
-    selected: Option<DraftOwner>,
+    selected: Option<ConversationId>,
+    new_chat: bool,
+    pending_address: Option<String>,
+    pending_start_address: Option<String>,
     readiness: Option<ReadinessSnapshot>,
     session: Option<SessionState>,
     connection: ConnectionState,
@@ -68,6 +94,9 @@ impl Default for SendController {
             outbox: Outbox::new(),
             drafts: HashMap::new(),
             selected: None,
+            new_chat: false,
+            pending_address: None,
+            pending_start_address: None,
             readiness: None,
             session: None,
             // Until a connection update arrives, readiness is absent anyway;
@@ -125,6 +154,72 @@ impl SendController {
         self.selected = selected;
     }
 
+    /// Select an existing conversation and leave any new-conversation flow.
+    /// The selected chat's saved draft is never lost.
+    pub fn select_conversation(&mut self, selected: ConversationId) {
+        self.cancel_new_chat();
+        self.selected = Some(selected);
+    }
+
+    pub fn in_new_chat(&self) -> bool {
+        self.new_chat
+    }
+
+    pub fn pending_address(&self) -> Option<&str> {
+        self.pending_address.as_deref()
+    }
+
+    pub fn new_chat_prompt(&self) -> Option<NewChatPrompt> {
+        if !self.new_chat {
+            return None;
+        }
+        match &self.pending_address {
+            Some(address) => Some(NewChatPrompt::Body(address.clone())),
+            None => Some(NewChatPrompt::Recipient),
+        }
+    }
+
+    /// Enter new-conversation composition at the recipient step. No
+    /// conversation or message exists until the body step is submitted.
+    pub fn begin_new_chat(&mut self) {
+        self.outbox.dismiss_sent_feedback();
+        self.new_chat = true;
+        self.pending_address = None;
+        self.pending_start_address = None;
+        self.drafts.remove(&DraftOwner::NewChat(None));
+        self.error = None;
+        self.notice = None;
+    }
+
+    /// Leave new-conversation composition and discard its scratch drafts.
+    /// Existing-conversation drafts and deferred recovery records remain.
+    pub fn cancel_new_chat(&mut self) -> bool {
+        if !self.new_chat {
+            return false;
+        }
+        self.new_chat = false;
+        self.pending_address = None;
+        self.pending_start_address = None;
+        let new_chat_owners: Vec<DraftOwner> = self
+            .drafts
+            .keys()
+            .filter(|owner| matches!(owner, DraftOwner::NewChat(_)))
+            .cloned()
+            .collect();
+        for owner in new_chat_owners {
+            self.drafts.remove(&owner);
+        }
+        true
+    }
+
+    fn active_owner(&self) -> Option<DraftOwner> {
+        if self.new_chat {
+            Some(DraftOwner::NewChat(self.pending_address.clone()))
+        } else {
+            self.selected.clone().map(DraftOwner::Conversation)
+        }
+    }
+
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -145,17 +240,35 @@ impl SendController {
         self.outbox.deferred_front()
     }
 
-    /// A deferred failure can be recovered explicitly when the original chat is
-    /// selected, the composer is empty and no send is still in flight.
+    fn recovery_context_allowed(&self, recovery: &RecoveryDraft<DraftOwner, SendOrigin>) -> bool {
+        if recovery.origin_focus != SendOrigin::Composer {
+            return false;
+        }
+        match &recovery.target {
+            Some(target) => self.active_owner().as_ref() == Some(target),
+            None => {
+                let Some(address) = recovery.address.as_deref() else {
+                    return false;
+                };
+                if self.new_chat {
+                    self.pending_address.as_deref() == Some(address)
+                } else {
+                    recovery.origin == self.selected.clone().map(DraftOwner::Conversation)
+                }
+            }
+        }
+    }
+
+    /// A deferred failure can be recovered explicitly when the original chat
+    /// or new-chat context is active, the composer is empty and no send is
+    /// still in flight.
     pub fn can_recover_deferred_now(&self) -> bool {
         self.outbox.pending_send_attempt().is_none()
             && self.active_draft().is_empty()
-            && self.outbox.deferred_front().is_some_and(|recovery| {
-                recovery
-                    .target
-                    .as_ref()
-                    .is_none_or(|target| self.selected.as_ref() == Some(target))
-            })
+            && self
+                .outbox
+                .deferred_front()
+                .is_some_and(|recovery| self.recovery_context_allowed(recovery))
     }
 
     pub fn observe_connection(&mut self, state: ConnectionState) {
@@ -250,56 +363,68 @@ impl SendController {
     }
 
     pub fn draft(&self, id: &ConversationId) -> &str {
+        self.draft_for(&DraftOwner::Conversation(id.clone()))
+    }
+
+    pub fn draft_for(&self, owner: &DraftOwner) -> &str {
         self.drafts
-            .get(id)
+            .get(owner)
             .map(|draft| draft.text.as_str())
             .unwrap_or("")
     }
 
     pub fn active_draft(&self) -> &str {
-        self.selected
+        self.active_owner()
             .as_ref()
-            .map(|id| self.draft(id))
+            .map(|owner| self.draft_for(owner))
             .unwrap_or("")
     }
 
     pub fn active_draft_uncertain(&self) -> bool {
-        self.selected
+        self.active_owner()
             .as_ref()
-            .and_then(|id| self.drafts.get(id))
+            .and_then(|owner| self.drafts.get(owner))
             .is_some_and(|draft| draft.uncertain)
     }
 
     pub fn set_active_draft(&mut self, text: String) {
         self.outbox.dismiss_sent_feedback();
-        if let Some(id) = self.selected.clone() {
-            self.set_draft(id, text);
+        if let Some(owner) = self.active_owner() {
+            self.set_owner_draft(owner, text);
         }
     }
 
     pub fn set_draft(&mut self, id: ConversationId, text: String) {
+        self.set_owner_draft(DraftOwner::Conversation(id), text);
+    }
+
+    fn set_owner_draft(&mut self, owner: DraftOwner, text: String) {
         if text.is_empty() {
-            self.drafts.remove(&id);
+            self.drafts.remove(&owner);
             return;
         }
-        let uncertain = self.drafts.get(&id).is_some_and(|draft| draft.uncertain);
-        self.drafts.insert(id, Draft { text, uncertain });
+        let uncertain = self.drafts.get(&owner).is_some_and(|draft| draft.uncertain);
+        self.drafts.insert(owner, Draft { text, uncertain });
     }
 
     pub fn clear_draft(&mut self, id: &ConversationId) {
-        self.drafts.remove(id);
+        self.drafts.remove(&DraftOwner::Conversation(id.clone()));
     }
 
     /// Validate the gate and ownership, then arm/park the attempt and return the
     /// command payload. Refusals happen before any IPC and leave the draft in
     /// place.
     pub fn submit(&mut self) -> Option<SendRequest> {
+        if self.new_chat {
+            return self.submit_new_chat();
+        }
         let Some(conversation) = self.selected.clone() else {
             self.error = Some("Open a chat before sending.".to_string());
             self.notice = None;
             return None;
         };
-        let entry = self.drafts.get(&conversation).cloned()?;
+        let owner = DraftOwner::Conversation(conversation.clone());
+        let entry = self.drafts.get(&owner).cloned()?;
         if entry.text.trim().is_empty() {
             return None;
         }
@@ -319,12 +444,11 @@ impl SendController {
 
         let body = entry.text;
         // Retire the active buffer only after every refusal check.
-        self.drafts.remove(&conversation);
+        self.drafts.remove(&owner);
         let attempt = self.outbox.allocate_attempt();
         let saved = ParkedBody::submitted(body.clone(), false, entry.uncertain);
         if let Some((previous_owner, previous)) =
-            self.outbox
-                .park_send_draft(conversation.clone(), attempt, saved)
+            self.outbox.park_send_draft(owner.clone(), attempt, saved)
         {
             if !previous.text.is_empty() && !self.drafts.contains_key(&previous_owner) {
                 self.drafts.insert(
@@ -338,8 +462,8 @@ impl SendController {
         }
         self.outbox.arm_recovery(RecoveryDraft {
             attempt,
-            target: Some(conversation.clone()),
-            origin: Some(conversation.clone()),
+            target: Some(owner.clone()),
+            origin: Some(owner),
             origin_focus: SendOrigin::Composer,
             address: None,
             body: body.clone(),
@@ -354,24 +478,93 @@ impl SendController {
         self.notice = None;
         Some(SendRequest {
             attempt,
-            conversation,
+            target: SendTarget::Conversation(conversation),
             body,
         })
     }
 
-    /// Feed a correlated send result into the outbox. Stale attempts are
-    /// ignored. A failure restores immediately only when the same conversation
-    /// is still selected with an empty draft; otherwise it stays deferred and
-    /// parked until explicit recovery.
+    fn submit_new_chat(&mut self) -> Option<SendRequest> {
+        let owner = DraftOwner::NewChat(self.pending_address.clone());
+        let entry = self.drafts.get(&owner).cloned()?;
+        if entry.text.trim().is_empty() {
+            return None;
+        }
+        if self.outbox.pending_send_attempt().is_some() {
+            self.error = Some(WAIT_FOR_SEND.to_string());
+            self.notice = None;
+            return None;
+        }
+        if !self.outbound_allowed() {
+            self.refuse_outbound();
+            return None;
+        }
+        // The address step never sends or creates a conversation, and there is
+        // no selected existing chat whose blocked flag applies to a new chat.
+        if self.pending_address.is_none() {
+            let address = entry.text.trim().to_owned();
+            self.drafts.remove(&owner);
+            self.pending_address = Some(address);
+            self.error = None;
+            self.notice = None;
+            return None;
+        }
+
+        let address = self.pending_address.clone().expect("body step address");
+        let body = entry.text;
+        self.drafts.remove(&owner);
+        let attempt = self.outbox.allocate_attempt();
+        let saved = ParkedBody::submitted(body.clone(), false, entry.uncertain);
+        if let Some((previous_owner, previous)) = self.outbox.park_send_draft(owner, attempt, saved)
+        {
+            if !previous.text.is_empty() && !self.drafts.contains_key(&previous_owner) {
+                self.drafts.insert(
+                    previous_owner,
+                    Draft {
+                        text: previous.text,
+                        uncertain: previous.uncertain,
+                    },
+                );
+            }
+        }
+        self.outbox.arm_recovery(RecoveryDraft {
+            attempt,
+            target: None,
+            origin: self.selected.clone().map(DraftOwner::Conversation),
+            origin_focus: SendOrigin::Composer,
+            address: Some(address.clone()),
+            body: body.clone(),
+            uncertain: entry.uncertain,
+        });
+        if !self.outbox.begin_send(attempt, None) {
+            self.error = Some(WAIT_FOR_SEND.to_string());
+            self.notice = None;
+            return None;
+        }
+        self.pending_start_address = Some(address.clone());
+        self.error = None;
+        self.notice = None;
+        Some(SendRequest {
+            attempt,
+            target: SendTarget::NewChat(address),
+            body,
+        })
+    }
+
+    /// Feed a correlated existing-conversation send result into the outbox.
+    /// Stale attempts are ignored. A failure restores immediately only when the
+    /// same conversation is still selected with an empty draft; otherwise it
+    /// stays deferred and parked until explicit recovery.
     pub fn finish_send_receipt(
         &mut self,
         attempt: u64,
         conversation: Option<ConversationId>,
         result: Result<MessageId, SendFailure>,
     ) {
-        let selected = self.selected.clone();
-        let expected_target = conversation.clone();
-        let draft_empty = selected.as_ref().is_none_or(|id| self.draft(id).is_empty());
+        let selected = self.selected.clone().map(DraftOwner::Conversation);
+        let expected_target = conversation.clone().map(DraftOwner::Conversation);
+        let draft_empty = conversation
+            .as_ref()
+            .is_none_or(|id| self.draft(id).is_empty());
         let outcome =
             self.outbox
                 .finish_send_receipt(attempt, conversation, result, move |recovery| {
@@ -380,6 +573,74 @@ impl SendController {
                         && recovery.origin_focus == SendOrigin::Composer
                         && draft_empty
                 });
+        self.apply_finish_outcome(outcome);
+    }
+
+    /// Feed a correlated `start_conversation` result into the outbox. On
+    /// success the outbox retains the accepted message id for navigation. On
+    /// failure the body is restored only when the same new-chat address step
+    /// is still active with an empty draft and the same originating chat;
+    /// otherwise it stays parked and deferred for explicit recovery.
+    pub fn finish_start_receipt(&mut self, attempt: u64, result: Result<MessageId, SendFailure>) {
+        let selected = self.selected.clone().map(DraftOwner::Conversation);
+        let current_address = if self.new_chat {
+            self.pending_address.clone()
+        } else {
+            None
+        };
+        let draft_empty = self.active_draft().is_empty();
+        let outcome = self
+            .outbox
+            .finish_send_receipt(attempt, None, result, move |recovery| {
+                recovery.target.is_none()
+                    && recovery.origin == selected
+                    && recovery.origin_focus == SendOrigin::Composer
+                    && recovery.address.is_some()
+                    && recovery.address == current_address
+                    && draft_empty
+            });
+        if !matches!(outcome, FinishOutcome::Ignored) && !matches!(outcome, FinishOutcome::Sent) {
+            self.pending_start_address = None;
+        }
+        self.apply_finish_outcome(outcome);
+    }
+
+    /// Finish new-chat navigation after a successful accepted start when the
+    /// original new-chat flow is still active for that address. Returns the
+    /// resolved target when the view should switch to it.
+    pub fn complete_start_navigation(&mut self, target: ConversationId) -> Option<ConversationId> {
+        let navigation = self.outbox.pending_start_navigation().cloned()?;
+        let address_matches = self.new_chat
+            && self.pending_start_address.is_some()
+            && self.pending_start_address == self.pending_address
+            && self.active_draft().is_empty();
+        let origin_matches = navigation.origin
+            == self.selected.clone().map(DraftOwner::Conversation)
+            && navigation.origin_focus == SendOrigin::Composer;
+        self.outbox.clear_pending_start_navigation();
+        self.pending_start_address = None;
+        if !address_matches || !origin_matches || self.outbox.pending_send_attempt().is_some() {
+            return None;
+        }
+        self.new_chat = false;
+        self.pending_address = None;
+        let new_chat_owners: Vec<DraftOwner> = self
+            .drafts
+            .keys()
+            .filter(|owner| matches!(owner, DraftOwner::NewChat(_)))
+            .cloned()
+            .collect();
+        for owner in new_chat_owners {
+            self.drafts.remove(&owner);
+        }
+        self.selected = Some(target.clone());
+        self.outbox.set_sent_feedback(Some(target.clone()));
+        self.error = None;
+        self.notice = None;
+        Some(target)
+    }
+
+    fn apply_finish_outcome(&mut self, outcome: FinishOutcome<DraftOwner, SendOrigin>) {
         match outcome {
             FinishOutcome::Ignored => {}
             FinishOutcome::Sent => {
@@ -397,7 +658,17 @@ impl SendController {
 
     fn restore_send_draft(&mut self, recovery: RecoveryDraft<DraftOwner, SendOrigin>) {
         self.outbox.clear_parked_send(recovery.attempt);
-        if let Some(owner) = recovery.target.or(recovery.origin) {
+        if let Some(address) = recovery.address.clone() {
+            self.new_chat = true;
+            self.pending_address = Some(address.clone());
+            self.drafts.insert(
+                DraftOwner::NewChat(Some(address)),
+                Draft {
+                    text: recovery.body,
+                    uncertain: recovery.uncertain,
+                },
+            );
+        } else if let Some(owner) = recovery.target.or(recovery.origin) {
             self.drafts.insert(
                 owner,
                 Draft {
@@ -431,11 +702,7 @@ impl SendController {
             self.notice = Some(CLEAR_DRAFT_RECOVERY.to_string());
             return false;
         }
-        if recovery
-            .target
-            .as_ref()
-            .is_some_and(|target| self.selected.as_ref() != Some(target))
-        {
+        if !self.recovery_context_allowed(&recovery) {
             self.error = None;
             self.notice = Some(RETURN_TO_CHAT_RECOVERY.to_string());
             return false;
@@ -462,7 +729,7 @@ impl SendController {
         if self.read_only {
             return "Read-only session".to_string();
         }
-        if self.selected_blocked() {
+        if !self.new_chat && self.selected_blocked() {
             return "Sending blocked for this chat".to_string();
         }
         let Some(readiness) = &self.readiness else {
@@ -521,6 +788,10 @@ mod tests {
         }
     }
 
+    fn message_id(value: &str) -> MessageId {
+        MessageId::new(TransportId::new("test").unwrap(), value).unwrap()
+    }
+
     #[test]
     fn attempt_allocation_and_single_in_flight_refusal() {
         let alice = conversation_id("alice@example.invalid");
@@ -528,7 +799,7 @@ mod tests {
         controller.set_active_draft("first synthetic body".into());
         let first = controller.submit().expect("first send accepted");
         assert_eq!(first.attempt, 1);
-        assert_eq!(first.conversation, alice);
+        assert_eq!(first.target, SendTarget::Conversation(alice.clone()));
         assert_eq!(first.body, "first synthetic body");
         assert_eq!(controller.pending_send_attempt(), Some(1));
         assert_eq!(controller.outbox().next_send_attempt(), 2);
@@ -643,7 +914,7 @@ mod tests {
         let request = controller.submit().unwrap();
         assert_eq!(controller.active_draft(), "");
         let parked = controller.outbox().parked_send().expect("parked copy");
-        assert_eq!(parked.owner, alice);
+        assert_eq!(parked.owner, DraftOwner::Conversation(alice.clone()));
         assert_eq!(parked.attempt, request.attempt);
         assert_eq!(parked.saved.text, "parked synthetic body");
 
@@ -926,6 +1197,333 @@ mod tests {
         assert_eq!(controller.outbox().next_send_attempt(), 1);
         assert!(controller.error().is_none());
         assert!(controller.notice().is_none());
+    }
+
+    #[test]
+    fn new_chat_owner_is_distinct_and_two_steps_never_send_the_address() {
+        let alice = conversation_id("alice@example.invalid");
+        let created = conversation_id("someone@example.invalid");
+        let mut controller = ready_controller(alice.clone());
+        controller.set_active_draft("alice saved draft".into());
+        controller.begin_new_chat();
+        assert!(controller.in_new_chat());
+        assert_eq!(controller.new_chat_prompt(), Some(NewChatPrompt::Recipient));
+        assert_eq!(controller.active_draft(), "");
+        assert_eq!(controller.draft(&alice), "alice saved draft");
+
+        controller.set_active_draft("  someone@example.invalid  ".into());
+        assert!(controller.submit().is_none());
+        assert!(controller.in_new_chat());
+        assert_eq!(
+            controller.pending_address(),
+            Some("someone@example.invalid")
+        );
+        assert_eq!(
+            controller.new_chat_prompt(),
+            Some(NewChatPrompt::Body("someone@example.invalid".to_string()))
+        );
+        assert_eq!(controller.active_draft(), "");
+        assert_eq!(controller.outbox().next_send_attempt(), 1);
+        assert!(controller.pending_send_attempt().is_none());
+        assert!(controller.outbox().parked_send().is_none());
+        assert_eq!(controller.draft(&alice), "alice saved draft");
+
+        controller.set_active_draft("synthetic first body".into());
+        let request = controller.submit().expect("body send accepted");
+        assert_eq!(request.attempt, 1);
+        assert_eq!(
+            request.target,
+            SendTarget::NewChat("someone@example.invalid".to_string())
+        );
+        assert_eq!(request.body, "synthetic first body");
+        assert_eq!(
+            controller
+                .outbox()
+                .parked_send()
+                .map(|parked| parked.owner.clone()),
+            Some(DraftOwner::NewChat(Some(
+                "someone@example.invalid".to_string()
+            )))
+        );
+        assert_eq!(
+            controller
+                .outbox()
+                .recoverable_send()
+                .and_then(|r| r.address.clone()),
+            Some("someone@example.invalid".to_string())
+        );
+        assert_eq!(controller.outbox().next_send_attempt(), 2);
+
+        controller.finish_start_receipt(1, Ok(message_id("sent-1")));
+        assert!(controller.outbox().pending_start_navigation().is_some());
+        assert!(controller.outbox().parked_send().is_none());
+        assert_eq!(
+            controller.complete_start_navigation(created.clone()),
+            Some(created.clone())
+        );
+        assert!(!controller.in_new_chat());
+        assert_eq!(controller.pending_address(), None);
+        assert_eq!(controller.selected(), Some(&created));
+        assert_eq!(controller.draft(&alice), "alice saved draft");
+        assert_eq!(
+            controller.visible_feedback(),
+            Some(&SendFeedback {
+                conversation: Some(created),
+                phase: SendPhase::Sent,
+            })
+        );
+    }
+
+    #[test]
+    fn new_chat_empty_address_and_body_do_not_send_or_advance() {
+        let alice = conversation_id("alice@example.invalid");
+        let mut controller = ready_controller(alice);
+        controller.begin_new_chat();
+        controller.set_active_draft("   ".into());
+        assert!(controller.submit().is_none());
+        assert!(controller.in_new_chat());
+        assert_eq!(controller.new_chat_prompt(), Some(NewChatPrompt::Recipient));
+        assert_eq!(controller.active_draft(), "   ");
+        assert_eq!(controller.outbox().next_send_attempt(), 1);
+        assert!(controller.pending_send_attempt().is_none());
+        assert!(controller.error().is_none());
+        assert!(controller.notice().is_none());
+
+        controller.set_active_draft("someone@example.invalid".into());
+        assert!(controller.submit().is_none());
+        assert_eq!(
+            controller.pending_address(),
+            Some("someone@example.invalid")
+        );
+        controller.set_active_draft("   ".into());
+        assert!(controller.submit().is_none());
+        assert_eq!(
+            controller.new_chat_prompt(),
+            Some(NewChatPrompt::Body("someone@example.invalid".to_string()))
+        );
+        assert_eq!(controller.active_draft(), "   ");
+        assert_eq!(controller.outbox().next_send_attempt(), 1);
+        assert!(controller.outbox().parked_send().is_none());
+    }
+
+    #[test]
+    fn new_chat_refusals_leave_address_and_body_intact() {
+        let alice = conversation_id("alice@example.invalid");
+        let mut controller = SendController::new();
+        controller.set_selected(Some(alice.clone()));
+        controller.begin_new_chat();
+        controller.set_active_draft("someone@example.invalid".into());
+        assert!(controller.submit().is_none());
+        assert_eq!(controller.notice(), Some(PREPARING_REFUSAL));
+        assert!(controller.in_new_chat());
+        assert_eq!(controller.pending_address(), None);
+        assert_eq!(controller.active_draft(), "someone@example.invalid");
+
+        controller.notice = None;
+        controller.observe_readiness(readiness(1, true, true));
+        assert!(controller.submit().is_none());
+        assert_eq!(
+            controller.pending_address(),
+            Some("someone@example.invalid")
+        );
+        controller.set_active_draft("synthetic body".into());
+        controller.set_read_only(true);
+        assert!(controller.submit().is_none());
+        assert_eq!(controller.notice(), Some(READ_ONLY_REFUSAL));
+        assert_eq!(
+            controller.pending_address(),
+            Some("someone@example.invalid")
+        );
+        assert_eq!(controller.active_draft(), "synthetic body");
+        assert_eq!(controller.outbox().next_send_attempt(), 1);
+        assert!(controller.pending_send_attempt().is_none());
+
+        // Another chat's blocked flag never applies to the new-chat flow.
+        let mut snapshot = readiness(2, true, true);
+        snapshot.blocked_conversations = vec![alice.clone()];
+        controller.observe_readiness(snapshot);
+        controller.set_read_only(false);
+        assert!(controller.selected_blocked());
+        let request = controller
+            .submit()
+            .expect("new chat allowed while another chat is blocked");
+        assert_eq!(
+            request.target,
+            SendTarget::NewChat("someone@example.invalid".to_string())
+        );
+    }
+
+    #[test]
+    fn single_in_flight_is_shared_between_existing_and_new_chats() {
+        let alice = conversation_id("alice@example.invalid");
+        let mut controller = ready_controller(alice.clone());
+        controller.set_active_draft("existing body".into());
+        let existing = controller.submit().expect("existing send accepted");
+        controller.begin_new_chat();
+        controller.set_active_draft("someone@example.invalid".into());
+        assert!(controller.submit().is_none());
+        assert_eq!(controller.error(), Some(WAIT_FOR_SEND));
+        assert_eq!(controller.active_draft(), "someone@example.invalid");
+        assert_eq!(controller.pending_send_attempt(), Some(existing.attempt));
+        controller.finish_send_receipt(
+            existing.attempt,
+            Some(alice.clone()),
+            Ok(message_id("existing-sent")),
+        );
+
+        assert_eq!(controller.active_draft(), "someone@example.invalid");
+        assert!(controller.submit().is_none());
+        assert_eq!(
+            controller.pending_address(),
+            Some("someone@example.invalid")
+        );
+        controller.set_active_draft("synthetic first body".into());
+        let started = controller.submit().expect("new chat send accepted");
+        assert_eq!(started.attempt, 2);
+        controller.select_conversation(alice.clone());
+        controller.set_active_draft("second existing body".into());
+        assert!(controller.submit().is_none());
+        assert_eq!(controller.error(), Some(WAIT_FOR_SEND));
+        assert_eq!(controller.draft(&alice), "second existing body");
+        assert_eq!(controller.pending_send_attempt(), Some(started.attempt));
+        assert_eq!(controller.outbox().next_send_attempt(), 3);
+    }
+
+    #[test]
+    fn new_chat_failure_restores_in_place_and_retries_only_explicitly() {
+        let alice = conversation_id("alice@example.invalid");
+        let mut controller = ready_controller(alice.clone());
+        controller.begin_new_chat();
+        controller.set_active_draft("someone@example.invalid".into());
+        assert!(controller.submit().is_none());
+        controller.set_active_draft("failed synthetic body".into());
+        let request = controller.submit().unwrap();
+        assert_eq!(request.attempt, 1);
+        controller.finish_start_receipt(
+            1,
+            Err(failure(
+                "Bloom rejected the request. The message was not sent.",
+                false,
+            )),
+        );
+        assert_eq!(
+            controller.pending_address(),
+            Some("someone@example.invalid")
+        );
+        assert_eq!(controller.active_draft(), "failed synthetic body");
+        assert_eq!(controller.notice(), Some(RECOVERED_NOTICE));
+        assert_eq!(
+            controller.error(),
+            Some("Bloom rejected the request. The message was not sent.")
+        );
+        assert!(controller.pending_send_attempt().is_none());
+        assert!(controller.deferred_front().is_none());
+        assert!(controller.outbox().parked_send().is_none());
+        assert_eq!(controller.outbox().next_send_attempt(), 2);
+
+        let retry = controller.submit().expect("explicit retry accepted");
+        assert_eq!(retry.attempt, 2);
+        assert_eq!(
+            retry.target,
+            SendTarget::NewChat("someone@example.invalid".to_string())
+        );
+        assert_eq!(retry.body, "failed synthetic body");
+
+        let mut uncertain = ready_controller(alice);
+        uncertain.begin_new_chat();
+        uncertain.set_active_draft("someone@example.invalid".into());
+        assert!(uncertain.submit().is_none());
+        uncertain.set_active_draft("uncertain synthetic body".into());
+        let attempt = uncertain.submit().unwrap().attempt;
+        uncertain.finish_start_receipt(
+            attempt,
+            Err(failure("Bloom did not respond in time.", true)),
+        );
+        assert!(uncertain.in_new_chat());
+        assert!(uncertain.active_draft_uncertain());
+        assert_eq!(uncertain.notice(), Some(UNCERTAIN_NOTICE));
+        assert_eq!(uncertain.active_draft(), "uncertain synthetic body");
+    }
+
+    #[test]
+    fn switching_chats_cannot_retarget_a_parked_new_chat_body() {
+        let alice = conversation_id("alice@example.invalid");
+        let bob = conversation_id("bob@example.invalid");
+        let mut controller = ready_controller(alice.clone());
+        controller.begin_new_chat();
+        controller.set_active_draft("someone@example.invalid".into());
+        assert!(controller.submit().is_none());
+        controller.set_active_draft("parked synthetic body".into());
+        let request = controller.submit().unwrap();
+        assert_eq!(request.attempt, 1);
+
+        controller.select_conversation(bob.clone());
+        controller.set_active_draft("bob synthetic draft".into());
+        controller.finish_start_receipt(1, Err(failure("Bloom communication failed.", false)));
+        assert_eq!(controller.active_draft(), "bob synthetic draft");
+        assert!(controller.deferred_front().is_some());
+        assert_eq!(
+            controller
+                .outbox()
+                .parked_send()
+                .map(|parked| parked.owner.clone()),
+            Some(DraftOwner::NewChat(Some(
+                "someone@example.invalid".to_string()
+            )))
+        );
+        assert!(!controller.can_recover_deferred_now());
+        assert!(!controller.recover_deferred());
+        assert_eq!(controller.notice(), Some(CLEAR_DRAFT_RECOVERY));
+        assert_eq!(controller.active_draft(), "bob synthetic draft");
+        controller.clear_draft(&bob);
+        assert!(!controller.recover_deferred());
+        assert_eq!(controller.notice(), Some(RETURN_TO_CHAT_RECOVERY));
+
+        // Entering a different new-chat address is not the original context.
+        controller.begin_new_chat();
+        controller.set_active_draft("other@example.invalid".into());
+        assert!(controller.submit().is_none());
+        assert!(!controller.can_recover_deferred_now());
+        assert!(!controller.recover_deferred());
+
+        // Returning to the original selected chat permits explicit recovery
+        // into the original new-chat address, never into Bob.
+        controller.cancel_new_chat();
+        controller.select_conversation(alice.clone());
+        controller.set_active_draft("".into());
+        assert!(controller.can_recover_deferred_now());
+        assert!(controller.recover_deferred());
+        assert!(controller.in_new_chat());
+        assert_eq!(
+            controller.pending_address(),
+            Some("someone@example.invalid")
+        );
+        assert_eq!(controller.active_draft(), "parked synthetic body");
+        assert_eq!(controller.selected(), Some(&alice));
+        assert_eq!(controller.draft(&bob), "");
+        let retry = controller
+            .submit()
+            .expect("recovered body sends explicitly");
+        assert_eq!(
+            retry.target,
+            SendTarget::NewChat("someone@example.invalid".to_string())
+        );
+        assert_eq!(retry.attempt, 2);
+    }
+
+    #[test]
+    fn stale_new_chat_start_result_is_ignored() {
+        let alice = conversation_id("alice@example.invalid");
+        let mut controller = ready_controller(alice);
+        controller.begin_new_chat();
+        controller.set_active_draft("someone@example.invalid".into());
+        assert!(controller.submit().is_none());
+        controller.set_active_draft("synthetic body".into());
+        let request = controller.submit().unwrap();
+        controller.finish_start_receipt(99, Ok(message_id("late")));
+        assert_eq!(controller.pending_send_attempt(), Some(request.attempt));
+        assert!(controller.outbox().parked_send().is_some());
+        assert!(controller.outbox().pending_start_navigation().is_none());
     }
 
     #[test]

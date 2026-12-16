@@ -15,7 +15,9 @@ use bloom_domain::{
 };
 use bloom_gpui::bridge::{Bridge, BridgeUpdate};
 use bloom_gpui::model::ClientModel;
-use bloom_gpui::send::{PREPARING_REFUSAL, READ_ONLY_REFUSAL, RECOVERED_NOTICE, WAIT_FOR_SEND};
+use bloom_gpui::send::{
+    SendTarget, PREPARING_REFUSAL, READ_ONLY_REFUSAL, RECOVERED_NOTICE, WAIT_FOR_SEND,
+};
 use bloom_gpui::state::ClientState;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -307,7 +309,7 @@ fn send_persists_exact_body_clears_parked_draft_and_shows_sent_feedback() {
         state.send.set_active_draft(body.to_string());
         let request = state.send.submit().expect("send should be accepted");
         assert_eq!(request.attempt, 1);
-        assert_eq!(request.conversation, alice_id);
+        assert_eq!(request.target, SendTarget::Conversation(alice_id.clone()));
         assert_eq!(request.body, body);
         assert_eq!(state.send.active_draft(), "");
         assert_eq!(
@@ -318,7 +320,10 @@ fn send_persists_exact_body_clears_parked_draft_and_shows_sent_feedback() {
                 .map(|parked| parked.saved.text.as_str()),
             Some(body)
         );
-        assert!(bridge.send(request.attempt, request.conversation, request.body));
+        let SendTarget::Conversation(conversation) = request.target else {
+            panic!("expected existing conversation target");
+        };
+        assert!(bridge.send(request.attempt, conversation, request.body));
 
         wait_for_state(&mut bridge, &mut state, |state| {
             state
@@ -371,7 +376,10 @@ fn second_send_while_in_flight_is_refused() {
         .await;
         state.send.set_active_draft(first_body.to_string());
         let first = state.send.submit().expect("first send accepted");
-        assert!(bridge.send(first.attempt, first.conversation, first.body));
+        let SendTarget::Conversation(first_conversation) = first.target else {
+            panic!("expected existing conversation target");
+        };
+        assert!(bridge.send(first.attempt, first_conversation, first.body));
 
         state.send.set_active_draft(refused_body.to_string());
         assert!(state.send.submit().is_none());
@@ -428,7 +436,10 @@ fn rejected_first_send_restores_draft_without_auto_retry_then_explicit_retry_suc
         state.send.set_active_draft(body.to_string());
         let first = state.send.submit().expect("first attempt accepted");
         assert_eq!(first.attempt, 1);
-        assert!(bridge.send(first.attempt, first.conversation, first.body));
+        let SendTarget::Conversation(first_conversation) = first.target else {
+            panic!("expected existing conversation target");
+        };
+        assert!(bridge.send(first.attempt, first_conversation, first.body));
 
         wait_for_state(&mut bridge, &mut state, |state| {
             state.send.pending_send_attempt().is_none()
@@ -450,9 +461,12 @@ fn rejected_first_send_restores_draft_without_auto_retry_then_explicit_retry_suc
 
         let retry = state.send.submit().expect("explicit retry accepted");
         assert_eq!(retry.attempt, 2);
-        assert_eq!(retry.conversation, alice_id);
+        assert_eq!(retry.target, SendTarget::Conversation(alice_id.clone()));
         assert_eq!(retry.body, body);
-        assert!(bridge.send(retry.attempt, retry.conversation, retry.body));
+        let SendTarget::Conversation(retry_conversation) = retry.target else {
+            panic!("expected existing conversation target");
+        };
+        assert!(bridge.send(retry.attempt, retry_conversation, retry.body));
         wait_for_state(&mut bridge, &mut state, |state| {
             state
                 .model
@@ -550,4 +564,422 @@ fn blocked_session_event_refuses_send_while_ready() {
 
     bridge.shutdown();
     assert_eq!(std::fs::read(&store).unwrap(), initial_bytes);
+}
+
+fn submit_new_chat(bridge: &Bridge, state: &mut ClientState, address: &str, body: &str) -> u64 {
+    state.send.begin_new_chat();
+    state.send.set_active_draft(address.to_string());
+    assert!(state.send.submit().is_none());
+    assert_eq!(state.send.pending_address(), Some(address.trim()));
+    assert!(state.send.pending_send_attempt().is_none());
+    state.send.set_active_draft(body.to_string());
+    let request = state.send.submit().expect("new-chat send accepted");
+    let SendTarget::NewChat(target_address) = request.target else {
+        panic!("expected new-chat target");
+    };
+    assert_eq!(target_address, address.trim());
+    assert!(bridge.start_conversation(request.attempt, target_address, request.body));
+    request.attempt
+}
+
+fn stored_conversations(store: &Path) -> Vec<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(store).unwrap()).unwrap();
+    value["conversations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[test]
+fn new_chat_creates_conversation_sends_message_and_updates_list_transcript_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, store, _alice_id, _bob_id, _initial_bytes) = seeded_pair(&dir);
+    let _daemon = FakeDaemon::start(&socket, &store);
+    let mut bridge = Bridge::spawn(socket);
+    let mut state = ClientState::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let address = "  New@Example.Invalid  ";
+    let body = "synthetic first new-chat body";
+
+    runtime.block_on(async {
+        wait_for_state(&mut bridge, &mut state, |state| {
+            !state.model.loading
+                && !state.model.transcript.is_empty()
+                && state.send.outbound_allowed()
+        })
+        .await;
+        let initial_conversations = state.model.conversations.len();
+        state.send.begin_new_chat();
+        state.send.set_active_draft(address.to_string());
+        assert!(state.send.submit().is_none());
+        assert_eq!(state.send.pending_address(), Some("New@Example.Invalid"));
+        assert_eq!(state.send.outbox().next_send_attempt(), 1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(stored_conversations(&store).len(), 2);
+        assert_eq!(stored_messages(&store).len(), 2);
+
+        state.send.set_active_draft(body.to_string());
+        let request = state.send.submit().expect("new-chat send accepted");
+        assert_eq!(request.attempt, 1);
+        assert_eq!(
+            request.target,
+            SendTarget::NewChat("New@Example.Invalid".to_string())
+        );
+        let SendTarget::NewChat(target_address) = request.target else {
+            panic!("expected new-chat target");
+        };
+        assert!(bridge.start_conversation(request.attempt, target_address, request.body));
+
+        wait_for_state(&mut bridge, &mut state, |state| {
+            !state.send.in_new_chat()
+                && state.send.pending_send_attempt().is_none()
+                && state
+                    .send
+                    .visible_feedback()
+                    .is_some_and(|feedback| feedback.phase == SendPhase::Sent)
+                && state
+                    .model
+                    .transcript
+                    .iter()
+                    .any(|message| message.outgoing && message.body == body)
+        })
+        .await;
+        assert_eq!(state.model.conversations.len(), initial_conversations + 1);
+        let created = state
+            .model
+            .conversations
+            .iter()
+            .find(|conversation| conversation.title.contains("new@example.invalid"))
+            .expect("created conversation listed");
+        assert_eq!(
+            created.preview, body,
+            "created conversation preview carries the sent body"
+        );
+        assert_eq!(state.model.selected, Some(created.id.clone()));
+        assert_eq!(
+            state.model.visible_title.as_deref(),
+            Some(created.title.as_str())
+        );
+        assert_eq!(
+            state.send.visible_feedback(),
+            Some(&bloom_client::outbox::SendFeedback {
+                conversation: Some(created.id.clone()),
+                phase: SendPhase::Sent,
+            })
+        );
+        assert!(state.send.error().is_none());
+        assert!(state.send.outbox().parked_send().is_none());
+    });
+
+    bridge.shutdown();
+    let conversations = stored_conversations(&store);
+    assert_eq!(
+        conversations.len(),
+        3,
+        "exactly one conversation was created"
+    );
+    let messages = stored_messages(&store);
+    assert_eq!(messages.len(), 3, "one synthetic message was appended");
+    let sent = messages.last().expect("sent message");
+    let created = conversations
+        .iter()
+        .find(|conversation| conversation["id"]["value"].as_str() == Some("new@example.invalid"))
+        .expect("daemon-normalized created conversation");
+    assert_eq!(sent["conversation_id"], created["id"]);
+    assert_eq!(sent["parts"][0]["value"], body);
+}
+
+#[test]
+fn new_chat_empty_or_refused_input_does_not_persist_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, store, _alice_id, _bob_id, initial_bytes) = seeded_pair(&dir);
+    let _daemon = FakeDaemon::start(&socket, &store);
+    let mut bridge = Bridge::spawn(socket);
+    let mut state = ClientState::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        wait_for_state(&mut bridge, &mut state, |state| {
+            !state.model.loading
+                && !state.model.transcript.is_empty()
+                && state.send.outbound_allowed()
+        })
+        .await;
+        state.send.begin_new_chat();
+        state.send.set_active_draft("   ".to_string());
+        assert!(state.send.submit().is_none());
+        assert_eq!(state.send.pending_address(), None);
+        assert_eq!(state.send.active_draft(), "   ");
+        assert_eq!(state.send.outbox().next_send_attempt(), 1);
+
+        state
+            .send
+            .set_active_draft("new@example.invalid".to_string());
+        assert!(state.send.submit().is_none());
+        assert_eq!(state.send.pending_address(), Some("new@example.invalid"));
+        state.send.set_active_draft("   ".to_string());
+        assert!(state.send.submit().is_none());
+        assert_eq!(state.send.active_draft(), "   ");
+        assert_eq!(state.send.outbox().next_send_attempt(), 1);
+        assert!(state.send.outbox().parked_send().is_none());
+
+        state
+            .send
+            .set_active_draft("refused synthetic body".to_string());
+        state.send.set_read_only(true);
+        assert!(state.send.submit().is_none());
+        assert_eq!(state.send.notice(), Some(READ_ONLY_REFUSAL));
+        assert_eq!(state.send.pending_address(), Some("new@example.invalid"));
+        assert_eq!(state.send.active_draft(), "refused synthetic body");
+        assert_eq!(state.send.outbox().next_send_attempt(), 1);
+        assert!(state.send.pending_send_attempt().is_none());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    });
+
+    bridge.shutdown();
+    assert_eq!(std::fs::read(&store).unwrap(), initial_bytes);
+    assert_eq!(stored_conversations(&store).len(), 2);
+    assert_eq!(stored_messages(&store).len(), 2);
+}
+
+#[test]
+fn rejected_first_start_restores_in_place_then_explicit_retry_creates_one_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, store, _alice_id, _bob_id, initial_bytes) = seeded_pair(&dir);
+    let _daemon = FakeDaemon::start_with_args(&socket, &store, &["--reject-first-start"]);
+    let mut bridge = Bridge::spawn(socket);
+    let mut state = ClientState::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let address = "retry-new@example.invalid";
+    let body = "retry new-chat synthetic body";
+
+    runtime.block_on(async {
+        wait_for_state(&mut bridge, &mut state, |state| {
+            !state.model.loading
+                && !state.model.transcript.is_empty()
+                && state.send.outbound_allowed()
+        })
+        .await;
+        let first_attempt = submit_new_chat(&bridge, &mut state, address, body);
+        assert_eq!(first_attempt, 1);
+
+        wait_for_state(&mut bridge, &mut state, |state| {
+            state.send.pending_send_attempt().is_none()
+                && state.send.error().is_some()
+                && state.send.in_new_chat()
+                && state.send.active_draft() == body
+        })
+        .await;
+        assert_eq!(state.send.pending_address(), Some(address));
+        assert_eq!(state.send.notice(), Some(RECOVERED_NOTICE));
+        assert!(state.send.deferred_front().is_none());
+        assert!(state.send.outbox().parked_send().is_none());
+        assert_eq!(
+            state.send.error(),
+            Some("Bloom rejected the request. The message was not sent.")
+        );
+        assert_eq!(state.model.conversations.len(), 2);
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(std::fs::read(&store).unwrap(), initial_bytes);
+        assert_eq!(stored_conversations(&store).len(), 2);
+
+        let retry = state.send.submit().expect("explicit retry accepted");
+        assert_eq!(retry.attempt, 2);
+        assert_eq!(retry.target, SendTarget::NewChat(address.to_string()));
+        let SendTarget::NewChat(target_address) = retry.target else {
+            panic!("expected new-chat target");
+        };
+        assert!(bridge.start_conversation(retry.attempt, target_address, retry.body));
+
+        wait_for_state(&mut bridge, &mut state, |state| {
+            !state.send.in_new_chat()
+                && state.send.pending_send_attempt().is_none()
+                && state
+                    .send
+                    .visible_feedback()
+                    .is_some_and(|feedback| feedback.phase == SendPhase::Sent)
+                && state
+                    .model
+                    .transcript
+                    .iter()
+                    .any(|message| message.outgoing && message.body == body)
+        })
+        .await;
+        assert_eq!(state.model.conversations.len(), 3);
+        assert_eq!(state.send.active_draft(), "");
+        assert!(state.send.outbox().parked_send().is_none());
+    });
+
+    bridge.shutdown();
+    assert_eq!(stored_conversations(&store).len(), 3);
+    let messages = stored_messages(&store);
+    assert_eq!(messages.len(), 3, "exactly one retry message was appended");
+    assert_eq!(messages.last().unwrap()["parts"][0]["value"], body);
+}
+
+#[test]
+fn rejected_first_start_after_switching_chats_defers_until_original_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, store, alice_id, bob_id, initial_bytes) = seeded_pair(&dir);
+    let _daemon = FakeDaemon::start_with_args(&socket, &store, &["--reject-first-start"]);
+    let mut bridge = Bridge::spawn(socket);
+    let mut state = ClientState::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let address = "deferred-new@example.invalid";
+    let body = "deferred new-chat synthetic body";
+
+    runtime.block_on(async {
+        wait_for_state(&mut bridge, &mut state, |state| {
+            !state.model.loading
+                && !state.model.transcript.is_empty()
+                && state.send.outbound_allowed()
+        })
+        .await;
+        assert_eq!(state.model.selected, Some(alice_id.clone()));
+        let attempt = submit_new_chat(&bridge, &mut state, address, body);
+        // Leave the new-chat flow before the rejection arrives.
+        assert!(state.select(bob_id.clone()));
+        state.send.set_active_draft("bob draft".to_string());
+
+        wait_for_state(&mut bridge, &mut state, |state| {
+            state.send.pending_send_attempt().is_none()
+                && state
+                    .send
+                    .error()
+                    .is_some_and(|message| message.contains("Draft saved"))
+        })
+        .await;
+        assert_eq!(
+            state.send.deferred_front().map(|r| r.address.as_deref()),
+            Some(Some(address))
+        );
+        assert!(!state.send.in_new_chat());
+        assert_eq!(state.send.active_draft(), "bob draft");
+        state.send.clear_draft(&bob_id);
+        assert!(!state.send.recover_deferred());
+        assert_eq!(
+            state.send.notice(),
+            Some("Return to the original conversation before recovering this message.")
+        );
+
+        assert!(state.select(alice_id.clone()));
+        assert!(state.send.can_recover_deferred_now());
+        assert!(state.send.recover_deferred());
+        assert!(state.send.in_new_chat());
+        assert_eq!(state.send.pending_address(), Some(address));
+        assert_eq!(state.send.active_draft(), body);
+        assert_eq!(state.model.selected, Some(alice_id.clone()));
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(std::fs::read(&store).unwrap(), initial_bytes);
+
+        let retry = state
+            .send
+            .submit()
+            .expect("recovered explicit retry accepted");
+        assert_eq!(retry.attempt, attempt + 1);
+        let SendTarget::NewChat(target_address) = retry.target else {
+            panic!("expected new-chat target");
+        };
+        assert_eq!(target_address, address);
+        assert!(bridge.start_conversation(retry.attempt, target_address, retry.body));
+        wait_for_state(&mut bridge, &mut state, |state| {
+            !state.send.in_new_chat()
+                && state
+                    .model
+                    .transcript
+                    .iter()
+                    .any(|message| message.outgoing && message.body == body)
+        })
+        .await;
+        let created = state
+            .model
+            .conversations
+            .iter()
+            .find(|conversation| conversation.title.contains("deferred-new@example.invalid"))
+            .expect("created deferred conversation");
+        assert_eq!(state.model.selected, Some(created.id.clone()));
+    });
+
+    bridge.shutdown();
+    assert_eq!(stored_conversations(&store).len(), 3);
+    assert_eq!(stored_messages(&store).len(), 3);
+}
+
+#[test]
+fn reusing_existing_address_does_not_create_duplicate_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, store, alice_id, _bob_id, _initial_bytes) = seeded_pair(&dir);
+    let _daemon = FakeDaemon::start(&socket, &store);
+    let mut bridge = Bridge::spawn(socket);
+    let mut state = ClientState::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let body = "reused address synthetic body";
+
+    runtime.block_on(async {
+        wait_for_state(&mut bridge, &mut state, |state| {
+            !state.model.loading
+                && !state.model.transcript.is_empty()
+                && state.send.outbound_allowed()
+        })
+        .await;
+        submit_new_chat(&bridge, &mut state, "  ALICE@Example.Invalid  ", body);
+        wait_for_state(&mut bridge, &mut state, |state| {
+            !state.send.in_new_chat()
+                && state.send.pending_send_attempt().is_none()
+                && state
+                    .send
+                    .visible_feedback()
+                    .is_some_and(|feedback| feedback.phase == SendPhase::Sent)
+                && state
+                    .model
+                    .transcript
+                    .iter()
+                    .any(|message| message.outgoing && message.body == body)
+        })
+        .await;
+        assert_eq!(state.model.conversations.len(), 2);
+        assert_eq!(state.model.selected, Some(alice_id.clone()));
+        let alice = state
+            .model
+            .conversations
+            .iter()
+            .find(|conversation| conversation.id == alice_id)
+            .expect("reused Alice conversation");
+        assert_eq!(alice.preview, body);
+        assert_eq!(
+            state.send.visible_feedback(),
+            Some(&bloom_client::outbox::SendFeedback {
+                conversation: Some(alice_id.clone()),
+                phase: SendPhase::Sent,
+            })
+        );
+    });
+
+    bridge.shutdown();
+    assert_eq!(stored_conversations(&store).len(), 2);
+    let messages = stored_messages(&store);
+    assert_eq!(messages.len(), 3);
+    let sent = messages.last().expect("sent message");
+    assert_eq!(
+        sent["conversation_id"],
+        serde_json::to_value(&alice_id).unwrap()
+    );
+    assert_eq!(sent["parts"][0]["value"], body);
 }

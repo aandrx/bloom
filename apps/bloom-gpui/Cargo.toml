@@ -1,6 +1,6 @@
 [package]
 name = "bloom-gpui"
-description = "GPUI client for Bloom with existing-conversation text sending"
+description = "GPUI client for Bloom with existing- and new-conversation text sending"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
