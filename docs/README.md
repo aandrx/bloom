@@ -52,6 +52,7 @@ Start with [fresh-session handoff](handoff.md). The root [AGENTS.md](../AGENTS.m
 | [GPUI bookmark](gpui-surface.md) | Windowed-surface decision record and spike results; opt-in GPUI skeleton, not yet supported |
 | [Client core plan](client-core-plan.md) | Renderer-neutral `bloom-client` core and GPUI step 1-2 implementation record; step 3 validation in progress |
 | [GPUI validation](gpui-validation.md) | Step 3 gate record: preview comparison, presented-frame/IME/accessibility blockers, packaging review and the implemented packaging/CI/notices follow-up |
+| [GPUI legal/licensing review packet](gpui-legal-review-packet.md) | Step 3 inventory at `1fa3013`: GPUI 712-package bundle, root Rust 485 and Dart 52 counts, fallbacks, non-baseline license terms, qualified-review questions and reproduction commands; not legal clearance |
 | [Earlier product audit](product-audit.md) | Earlier completed iteration; baseline findings/counts/scores are historical |
 | [Earlier UX upgrade](tui-ux-upgrade.md) | Codex references and past design decisions; do not redispatch its phases |
 | [Earlier reliability follow-up](tui-reliability-next.md) | Historical investigation and durable-send design constraints; not an active task queue |

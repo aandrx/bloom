@@ -22,7 +22,7 @@ real daemon.
 | --- | --- | --- |
 | Presented-frame timing | Blocked | GPUI 0.2.2 exposes no presented-frame callback or compositor presentation timestamp. |
 | Manual IME and selection validation | Not validated manually; synthetic editor tests added | No input method service or input-injection tool is available in this session; seven EditorState selection/marked-text tests now cover the logic, but manual platform validation did not happen. |
-| Accessibility | Blocked for platform semantics; app-level contrast added | GPUI 0.2.2 has no AT-SPI/accessibility API and the running app did not appear in the AT-SPI registry; a High contrast theme and `NO_COLOR` startup were added with tested contrast ratios. |
+| Accessibility | Blocked for platform semantics; app-level contrast added | GPUI 0.2.2 has no AT-SPI/accessibility API and the running app did not appear in the AT-SPI registry; a High contrast theme and `NO_COLOR` startup were added with tested contrast ratios. An isolated GPUI 0.3 probe confirmed AccessKit/AT-SPI APIs exist but require Rust 1.100.0 (not installable here without owner approval); no AT-SPI tree was observed. |
 | Comparison against `design/previews/gpui-*.png` | Performed; thread, home/search, grouping, background and new-conversation follow-ups landed | Desktop/mobile thread, home/landing, local search, collapsible Group/Direct sections, a two-step New chat recipient/body flow with actual daemon `start_conversation` sending (synthetic tests only) and custom background picker/drop now follow the preview structure; exact Friends/Family/Studio folder names and exact artwork remain absent. |
 | Packaging review | Performed; follow-up and synthetic staged-prefix smoke landed | Install/wrapper/doctor/staging, CI, third-party notices and a temporary real-binary staged-prefix smoke now cover GPUI; legal/licensing review and a live engine/registration staged smoke remain open and the client remains unsupported. |
 
@@ -349,6 +349,40 @@ Wayland/X11 backends, but a local compatibility probe showed
 backend into `gpui_platform`/`gpui_platform_linux` with a much larger
 dependency set. Upgrading to unblock accessibility therefore needs an
 explicit Rust toolchain bump and GPUI migration review, not just an app change.
+
+### Isolated GPUI 0.3 accessibility probe (2026-12-16)
+
+An isolated probe in `/var/tmp/gpui030-probe` and the detached
+`/var/tmp/bloom-a11y-probe` worktree (no production or global toolchain changes)
+confirmed:
+
+- Installed toolchains are `stable` and `1.97.1`, both Rust 1.97.1.
+  `cargo check --offline` on GPUI 0.3.0 fails in `gpui-macros 0.3.0` for
+  `trim_prefix_suffix` (E0658). `RUSTC_BOOTSTRAP=1` does not bypass the missing
+  feature gate, and a diagnostic local macro patch then hits a second E0658
+  blocker for `core::mem::DropGuard` in unmodified `gpui 0.3.0/src/app.rs`.
+  Those APIs stabilize in Rust 1.100.0, so GPUI 0.3.x needs at least 1.100.0;
+  no global toolchain was installed and no GPUI 0.3 binary was built.
+- GPUI 0.3.0 supplies AccessKit roots and element APIs (`.role(...)`,
+  `.aria_label(...)`, `.aria_selected/...`, `.on_a11y_action(...)`), Linux
+  X11/Wayland adapters and `gpui_platform::application()`. Migration requires
+  updating `apps/bloom-gpui/Cargo.toml`/`Cargo.lock` and `main.rs` window
+  setup, adding roles/names/actions for controls/messages, giving the custom
+  `TextElement` and virtualized list accessible semantics, and moving the GPUI
+  CI job to Rust 1.100.0 (root workspace compatibility with 1.100.0 is
+  unverified).
+- No GPUI 0.3 probe could be built with the installed compiler, so no AT-SPI
+  application/role tree was observed; the accessibility gate remains open.
+- The GPUI 0.3 dependency set changes from 716 to roughly 644 lockfile packages
+  in the offline probe (roughly 201 added and 273 removed name/version pairs),
+  adding AccessKit/AT-SPI/zbus/wgpu/harfrust and ten new fallback-less license
+  entries to inspect. The notice bundle must be regenerated and re-reviewed
+  before distribution; the current frozen 712-package bundle is inventoried in
+  [gpui-legal-review-packet.md](gpui-legal-review-packet.md).
+- The smallest next step is owner approval to install/use Rust 1.100.0, build
+  the minimal accessible-window probe offline, and query the AT-SPI tree inside
+  an isolated `dbus-run-session`/headless display before migrating production
+  code.
 
 ## Packaging review
 

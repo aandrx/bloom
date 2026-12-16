@@ -257,6 +257,10 @@ comparison against `design/previews/gpui-*.png`, and packaging review. See
       accessibility/AT-SPI API and the running app did not appear in the AT-SPI
       registry. App-level High contrast theme cycling, `NO_COLOR` startup and
       tested WCAG contrast ratios (78 GPUI tests total, synthetic only) have been added.
+      An isolated GPUI 0.3 probe found AccessKit/AT-SPI APIs and Linux adapters
+      exist, but GPUI 0.3 requires Rust 1.100.0 (`trim_prefix_suffix` and
+      `DropGuard` are unstable on pinned 1.97.1); no GPUI 0.3 binary was built
+      and no AT-SPI tree was observed.
 - [ ] Comparison against `design/previews/gpui-*.png`: performed with synthetic
       captures; follow-ups now match the desktop/mobile thread structure,
       palette, avatars, centered transcript, floating composer, home/landing
