@@ -554,12 +554,14 @@ impl BloomGpuiView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let paths = paths.paths();
-        if paths.len() == 1 {
-            self.apply_background_path(&paths[0], cx);
-        } else {
-            self.background_status = Some(BackgroundStatus::error("Drop a single image file."));
-            cx.notify();
+        match dropped_background_path(paths.paths()) {
+            Ok(path) => {
+                self.apply_background_path(path, cx);
+            }
+            Err(message) => {
+                self.background_status = Some(BackgroundStatus::error(message));
+                cx.notify();
+            }
         }
     }
 
@@ -826,6 +828,13 @@ fn supported_background_extension(path: &Path) -> Option<&'static str> {
     normalize_background_extension(extension)
 }
 
+fn dropped_background_path(paths: &[PathBuf]) -> Result<&Path, &'static str> {
+    match paths {
+        [path] => Ok(path.as_path()),
+        _ => Err("Drop a single image file."),
+    }
+}
+
 fn validate_background_path(path: &Path) -> Result<PathBuf, BackgroundPathError> {
     let metadata = fs::metadata(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -884,6 +893,25 @@ fn bounded_text(text: &str, max_chars: usize) -> String {
     shortened
 }
 
+fn chooser_outcome_from_output(
+    success: bool,
+    code: Option<i32>,
+    stdout: &[u8],
+) -> BackgroundChooserOutcome {
+    if success {
+        let selected = String::from_utf8_lossy(stdout).trim().to_string();
+        if selected.is_empty() {
+            BackgroundChooserOutcome::Cancelled
+        } else {
+            BackgroundChooserOutcome::Selected(PathBuf::from(selected))
+        }
+    } else if code == Some(1) {
+        BackgroundChooserOutcome::Cancelled
+    } else {
+        BackgroundChooserOutcome::Failed
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn run_chooser_command(program: &str, args: &[&str]) -> BackgroundChooserOutcome {
     match std::process::Command::new(program).args(args).output() {
@@ -891,26 +919,18 @@ fn run_chooser_command(program: &str, args: &[&str]) -> BackgroundChooserOutcome
             BackgroundChooserOutcome::Unavailable
         }
         Err(_) => BackgroundChooserOutcome::Failed,
-        Ok(output) => {
-            if output.status.success() {
-                let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if selected.is_empty() {
-                    BackgroundChooserOutcome::Cancelled
-                } else {
-                    BackgroundChooserOutcome::Selected(PathBuf::from(selected))
-                }
-            } else if output.status.code() == Some(1) {
-                BackgroundChooserOutcome::Cancelled
-            } else {
-                BackgroundChooserOutcome::Failed
-            }
-        }
+        Ok(output) => chooser_outcome_from_output(
+            output.status.success(),
+            output.status.code(),
+            &output.stdout,
+        ),
     }
 }
 
-#[cfg(target_os = "linux")]
-fn run_background_chooser() -> BackgroundChooserOutcome {
-    let zenity = run_chooser_command(
+fn run_background_chooser_with(
+    mut run: impl FnMut(&str, &[&str]) -> BackgroundChooserOutcome,
+) -> BackgroundChooserOutcome {
+    let zenity = run(
         "zenity",
         &["--file-selection", "--title=Choose a background image"],
     );
@@ -920,10 +940,15 @@ fn run_background_chooser() -> BackgroundChooserOutcome {
         }
         BackgroundChooserOutcome::Unavailable | BackgroundChooserOutcome::Failed => {}
     }
-    match run_chooser_command("kdialog", &["--getopenfilename", "."]) {
+    match run("kdialog", &["--getopenfilename", "."]) {
         BackgroundChooserOutcome::Unavailable => zenity,
         outcome => outcome,
     }
+}
+
+#[cfg(target_os = "linux")]
+fn run_background_chooser() -> BackgroundChooserOutcome {
+    run_background_chooser_with(run_chooser_command)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -3039,6 +3064,97 @@ mod tests {
         assert_eq!(
             validate_background_path(&folder),
             Err(BackgroundPathError::NotFile)
+        );
+    }
+
+    #[test]
+    fn chooser_output_maps_selection_cancel_and_failure() {
+        assert_eq!(
+            chooser_outcome_from_output(true, Some(0), b"  /tmp/synthetic.png\n"),
+            BackgroundChooserOutcome::Selected(PathBuf::from("/tmp/synthetic.png"))
+        );
+        assert_eq!(
+            chooser_outcome_from_output(true, Some(0), b"  \n"),
+            BackgroundChooserOutcome::Cancelled
+        );
+        assert_eq!(
+            chooser_outcome_from_output(false, Some(1), b""),
+            BackgroundChooserOutcome::Cancelled
+        );
+        assert_eq!(
+            chooser_outcome_from_output(false, Some(2), b""),
+            BackgroundChooserOutcome::Failed
+        );
+        assert_eq!(
+            chooser_outcome_from_output(false, None, b""),
+            BackgroundChooserOutcome::Failed
+        );
+    }
+
+    #[test]
+    fn chooser_falls_back_to_kdialog_and_preserves_unavailable() {
+        let mut calls = Vec::new();
+        let selected = run_background_chooser_with(|program, _| {
+            calls.push(program.to_string());
+            match program {
+                "zenity" => BackgroundChooserOutcome::Selected(PathBuf::from("/tmp/zenity.png")),
+                _ => panic!("kdialog must not run after a zenity selection"),
+            }
+        });
+        assert_eq!(
+            selected,
+            BackgroundChooserOutcome::Selected(PathBuf::from("/tmp/zenity.png"))
+        );
+        assert_eq!(calls, ["zenity"]);
+
+        let mut calls: Vec<(String, Vec<String>)> = Vec::new();
+        let fallback = run_background_chooser_with(|program, args| {
+            calls.push((
+                program.to_string(),
+                args.iter().map(|arg| (*arg).to_string()).collect(),
+            ));
+            match program {
+                "zenity" => BackgroundChooserOutcome::Unavailable,
+                "kdialog" => BackgroundChooserOutcome::Selected(PathBuf::from("/tmp/kdialog.png")),
+                other => panic!("unexpected chooser {other}"),
+            }
+        });
+        assert_eq!(
+            fallback,
+            BackgroundChooserOutcome::Selected(PathBuf::from("/tmp/kdialog.png"))
+        );
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "zenity");
+        assert_eq!(calls[1].0, "kdialog");
+        assert!(calls[0].1.iter().any(|arg| arg == "--file-selection"));
+        assert!(calls[1].1.iter().any(|arg| arg == "--getopenfilename"));
+
+        let unavailable =
+            run_background_chooser_with(|_program, _| BackgroundChooserOutcome::Unavailable);
+        assert_eq!(unavailable, BackgroundChooserOutcome::Unavailable);
+
+        let failed = run_background_chooser_with(|program, _| match program {
+            "zenity" => BackgroundChooserOutcome::Failed,
+            _ => BackgroundChooserOutcome::Failed,
+        });
+        assert_eq!(failed, BackgroundChooserOutcome::Failed);
+    }
+
+    #[test]
+    fn background_drop_requires_exactly_one_path() {
+        let single = vec![PathBuf::from("/tmp/synthetic.png")];
+        assert_eq!(
+            dropped_background_path(&single),
+            Ok(Path::new("/tmp/synthetic.png"))
+        );
+        assert_eq!(
+            dropped_background_path(&[]),
+            Err("Drop a single image file.")
+        );
+        let two = vec![PathBuf::from("a.png"), PathBuf::from("b.png")];
+        assert_eq!(
+            dropped_background_path(&two),
+            Err("Drop a single image file.")
         );
     }
 

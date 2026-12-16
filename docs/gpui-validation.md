@@ -166,9 +166,11 @@ Rail grouping and synthetic editor coverage were added without inventing data:
   new-conversation creation/sending remains unimplemented (GPUI sending stays
   existing-conversation only).
 - Synthetic niri captures of the rail controls and an applied synthetic custom
-  background were reviewed. GPUI workspace gates pass with 50 tests (25 library,
-  19 binary, 6 synthetic fake-daemon integration), strict Clippy, formatting
-  and build. No chooser or drag-drop was launched in tests.
+  background were reviewed. Chooser output parsing (selection, cancel, failure),
+  zenity-to-kdialog fallback/preference and single-path drop selection now have
+  synthetic unit tests; the actual GUI chooser and drag-drop events were not
+  launched. GPUI workspace gates pass with 56 tests (25 library, 25 binary, 6
+  synthetic fake-daemon integration), strict Clippy, formatting and build.
 
 Still absent from the preview comparison: the exact illustrative
 Friends/Family/Studio folder names (the daemon exposes only direct/group kinds),
