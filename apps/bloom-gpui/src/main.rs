@@ -15,17 +15,17 @@ use bloom_domain::ConversationId;
 use bloom_gpui::args::{parse_args, usage, Launch};
 use bloom_gpui::bridge::{Bridge, BridgeCommand, BridgeUpdate};
 use bloom_gpui::model::{ConversationCategory, ConversationItem, MessageItem};
-use bloom_gpui::send::{NewChatPrompt, SendTarget, UNCERTAIN_NOTICE};
+use bloom_gpui::send::{NewChatPrompt, SendController, SendTarget, UNCERTAIN_NOTICE};
 use bloom_gpui::state::ClientState;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
     actions, div, fill, img, linear_color_stop, linear_gradient, list, point, prelude::*, px,
-    relative, rgb, rgba, size, App, Application, Bounds, ClickEvent, Context, CursorStyle, Element,
-    ElementId, ElementInputHandler, Entity, EntityInputHandler, ExternalPaths, FocusHandle,
-    Focusable, GlobalElementId, Img, InspectorElementId, KeyBinding, LayoutId, ListAlignment,
-    ListState, MouseButton, MouseDownEvent, ObjectFit, PaintQuad, PathPromptOptions, Pixels, Point,
-    Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WindowBounds, WindowOptions,
+    relative, rgb, rgba, size, App, Application, Bounds, BoxShadow, ClickEvent, Context,
+    CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
+    ExternalPaths, FocusHandle, Focusable, GlobalElementId, Img, InspectorElementId, KeyBinding,
+    LayoutId, ListAlignment, ListState, MouseButton, MouseDownEvent, ObjectFit, PaintQuad,
+    PathPromptOptions, Pixels, Point, Render, ShapedLine, SharedString, Style, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WindowBounds, WindowOptions,
 };
 
 const WINDOW_WIDTH: f32 = 1200.0;
@@ -39,6 +39,22 @@ const MOBILE_CARD_WIDTH: f32 = 158.0;
 const TRANSCRIPT_LIST_OVERDRAW: f32 = 320.0;
 const MAX_BACKGROUND_LABEL_CHARS: usize = 32;
 const MAX_BACKGROUND_STATUS_CHARS: usize = 96;
+const MONO_FONT_FAMILY: &str = "monospace";
+const TYPE_EYEBROW_PX: f32 = 11.0;
+const TYPE_LABEL_PX: f32 = 10.0;
+const TYPE_FOLDER_PX: f32 = 11.0;
+const TYPE_CONVERSATION_TITLE_PX: f32 = 12.0;
+const TYPE_PREVIEW_PX: f32 = 10.0;
+const TYPE_BYLINE_PX: f32 = 11.0;
+const TYPE_MESSAGE_PX: f32 = 15.0;
+const TYPE_MESSAGE_LINE_PX: f32 = 23.0;
+const TYPE_HOME_HEADING_DESKTOP_PX: f32 = 43.0;
+const TYPE_HOME_HEADING_MOBILE_PX: f32 = 30.0;
+const TYPE_HOME_HEADING_DESKTOP_LINE_PX: f32 = 48.0;
+const TYPE_HOME_HEADING_MOBILE_LINE_PX: f32 = 34.0;
+const HOME_COPY_TOP_OFFSET_PX: f32 = 40.0;
+const COMPOSER_RESERVE_DESKTOP_PX: f32 = 152.0;
+const COMPOSER_RESERVE_MOBILE_PX: f32 = 176.0;
 
 actions!(
     bloom_gpui,
@@ -105,7 +121,6 @@ fn startup_theme(no_color: Option<std::ffi::OsString>) -> Theme {
 struct Palette {
     window_bg: u32,
     sidebar_bg: u32,
-    chat_bg: u32,
     raised_bg: u32,
     border: u32,
     text: u32,
@@ -119,19 +134,28 @@ struct Palette {
     outgoing_bg: u32,
     outgoing_border: u32,
     composer_bg: u32,
-    composer_border: u32,
     input_bg: u32,
     button_bg: u32,
     avatar_bg: u32,
     avatar_text: u32,
     error: u32,
     selection: u32,
-    glow_blue: u32,
-    glow_cyan: u32,
-    glow_lavender: u32,
-    ridge: u32,
+    sky_top: u32,
+    sky_bottom: u32,
+    moon: u32,
+    ridge_far: u32,
+    ridge_mid: u32,
+    ridge_near: u32,
+    arc: u32,
     background_overlay_top: u32,
     background_overlay_bottom: u32,
+    hover_bg: u32,
+    rail_alpha: u8,
+    outgoing_alpha: u8,
+    field_gradient_start: u32,
+    field_gradient_end: u32,
+    shadow: u32,
+    focus_ring: u32,
 }
 
 fn palette(theme: Theme) -> Palette {
@@ -139,7 +163,6 @@ fn palette(theme: Theme) -> Palette {
         Theme::Dark => Palette {
             window_bg: 0x11111b,
             sidebar_bg: 0x181825,
-            chat_bg: 0x11111b,
             raised_bg: 0x1e1e2e,
             border: 0x313244,
             text: 0xcdd6f4,
@@ -153,24 +176,32 @@ fn palette(theme: Theme) -> Palette {
             outgoing_bg: 0x313244,
             outgoing_border: 0xb4befe35,
             composer_bg: 0x181825,
-            composer_border: 0xb4befe44,
             input_bg: 0x1e1e2e,
             button_bg: 0x313244,
             avatar_bg: 0x45475a,
             avatar_text: 0xf4f4fa,
             error: 0xf38ba8,
             selection: 0xb4befe40,
-            glow_blue: 0x89b4fa22,
-            glow_cyan: 0x89dceb18,
-            glow_lavender: 0xb4befe14,
-            ridge: 0x202539aa,
-            background_overlay_top: 0x11111bb8,
-            background_overlay_bottom: 0x11111bf5,
+            sky_top: 0x4b5773ff,
+            sky_bottom: 0x2a3b4fff,
+            moon: 0xf0d8c8ff,
+            ridge_far: 0x4a5a70cc,
+            ridge_mid: 0x34465fd6,
+            ridge_near: 0x1d2a39ee,
+            arc: 0xd8deea66,
+            background_overlay_top: 0x10131a55,
+            background_overlay_bottom: 0x11111bef,
+            hover_bg: 0xb4befe12,
+            rail_alpha: 0xf0,
+            outgoing_alpha: 0xf5,
+            field_gradient_start: 0x89b4fa99,
+            field_gradient_end: 0x94e2d555,
+            shadow: 0x08081099,
+            focus_ring: 0x89dcebb3,
         },
         Theme::Light => Palette {
             window_bg: 0xf4f5fa,
             sidebar_bg: 0xebecf5,
-            chat_bg: 0xf7f8fc,
             raised_bg: 0xffffff,
             border: 0xd5d8e3,
             text: 0x1e1e2e,
@@ -184,24 +215,32 @@ fn palette(theme: Theme) -> Palette {
             outgoing_bg: 0xe6e8f7,
             outgoing_border: 0x5b5fc735,
             composer_bg: 0xffffff,
-            composer_border: 0x5b5fc740,
             input_bg: 0xffffff,
             button_bg: 0xe2e4f0,
             avatar_bg: 0xc7cbe0,
             avatar_text: 0x1e1e2e,
             error: 0xb42318,
             selection: 0x5b5fc740,
-            glow_blue: 0x1e66f514,
-            glow_cyan: 0x17929912,
-            glow_lavender: 0x5b5fc712,
-            ridge: 0xdfe3f2aa,
-            background_overlay_top: 0xf7f8fcb3,
+            sky_top: 0xdfe4f4ff,
+            sky_bottom: 0xf7f8fcff,
+            moon: 0xffffffff,
+            ridge_far: 0xd4dcecb8,
+            ridge_mid: 0xc4cee4cc,
+            ridge_near: 0xb6c2dce6,
+            arc: 0x7f849c40,
+            background_overlay_top: 0xf7f8fcc8,
             background_overlay_bottom: 0xf7f8fcf7,
+            hover_bg: 0x5b5fc714,
+            rail_alpha: 0xf2,
+            outgoing_alpha: 0xf2,
+            field_gradient_start: 0x5b5fc799,
+            field_gradient_end: 0x17929966,
+            shadow: 0x1e1e2e26,
+            focus_ring: 0x179299b3,
         },
         Theme::HighContrast => Palette {
             window_bg: 0x000000,
             sidebar_bg: 0x000000,
-            chat_bg: 0x000000,
             raised_bg: 0x101010,
             border: 0xffffff,
             text: 0xffffff,
@@ -215,20 +254,245 @@ fn palette(theme: Theme) -> Palette {
             outgoing_bg: 0x1a1a1a,
             outgoing_border: 0xffff00aa,
             composer_bg: 0x000000,
-            composer_border: 0xffff00cc,
             input_bg: 0x000000,
             button_bg: 0x1f1f1f,
             avatar_bg: 0xffff00,
             avatar_text: 0x000000,
             error: 0xff8080,
             selection: 0xffff0080,
-            glow_blue: 0x66d9ff12,
-            glow_cyan: 0x00ffff10,
-            glow_lavender: 0xffff000c,
-            ridge: 0xffffff10,
+            sky_top: 0x000000ff,
+            sky_bottom: 0x000000ff,
+            moon: 0x000000ff,
+            ridge_far: 0x000000ff,
+            ridge_mid: 0x000000ff,
+            ridge_near: 0x000000ff,
+            arc: 0x33333360,
             background_overlay_top: 0x000000e6,
             background_overlay_bottom: 0x000000fa,
+            hover_bg: 0xffff0033,
+            rail_alpha: 0xff,
+            outgoing_alpha: 0xff,
+            field_gradient_start: 0xffff00cc,
+            field_gradient_end: 0xffff00cc,
+            shadow: 0x000000cc,
+            focus_ring: 0x00ffffcc,
         },
+    }
+}
+
+fn rgba_with_alpha(rgb_hex: u32, alpha: u8) -> u32 {
+    ((rgb_hex & 0x00ff_ffff) << 8) | u32::from(alpha)
+}
+
+fn surface_shadow(p: &Palette, focused: bool) -> Vec<BoxShadow> {
+    let mut shadows = vec![BoxShadow {
+        color: rgba(p.shadow).into(),
+        offset: point(px(0.), px(12.)),
+        blur_radius: px(35.),
+        spread_radius: px(0.),
+    }];
+    if focused {
+        shadows.push(BoxShadow {
+            color: rgba(p.focus_ring).into(),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(3.),
+        });
+    }
+    shadows
+}
+
+fn window_title(show_home: bool, in_new_chat: bool, active_title: Option<&str>) -> String {
+    if show_home || in_new_chat {
+        return "Bloom · New chat".to_string();
+    }
+    match active_title
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        Some(title) => format!("Bloom · {title}"),
+        None => "Bloom".to_string(),
+    }
+}
+
+fn show_thread_metadata(mobile: bool) -> bool {
+    !mobile
+}
+
+fn search_placeholder() -> &'static str {
+    "Search chats or a message…"
+}
+
+fn composer_placeholder(prompt: Option<&NewChatPrompt>) -> &'static str {
+    match prompt {
+        Some(NewChatPrompt::Recipient) => "Recipient address…",
+        Some(NewChatPrompt::Body(_)) => "Message…",
+        None => "Write a message…",
+    }
+}
+
+fn empty_search_copy() -> &'static str {
+    "No conversations found. Try another name or message."
+}
+
+fn send_button_label(prompt: Option<&NewChatPrompt>, sending: bool) -> &'static str {
+    if sending {
+        "Sending..."
+    } else if matches!(prompt, Some(NewChatPrompt::Recipient)) {
+        "Next"
+    } else {
+        "Send"
+    }
+}
+
+fn home_heading_metrics(mobile: bool) -> (f32, f32) {
+    if mobile {
+        (
+            TYPE_HOME_HEADING_MOBILE_PX,
+            TYPE_HOME_HEADING_MOBILE_LINE_PX,
+        )
+    } else {
+        (
+            TYPE_HOME_HEADING_DESKTOP_PX,
+            TYPE_HOME_HEADING_DESKTOP_LINE_PX,
+        )
+    }
+}
+
+fn home_copy_top_offset(mobile: bool) -> f32 {
+    if mobile {
+        0.0
+    } else {
+        HOME_COPY_TOP_OFFSET_PX
+    }
+}
+
+fn composer_status_lines(send: &SendController, p: &Palette) -> Vec<(String, u32)> {
+    let mut status_lines = Vec::new();
+    if let Some(error) = send.error() {
+        status_lines.push((error.to_string(), p.error));
+    }
+    if let Some(notice) = send.notice() {
+        status_lines.push((notice.to_string(), p.muted));
+    }
+    if send.error().is_none() && send.notice().is_none() {
+        if let Some(feedback) = send.visible_feedback() {
+            match feedback.phase {
+                SendPhase::Sending => status_lines.push(("Sending...".into(), p.muted)),
+                SendPhase::Sent => status_lines.push(("Message sent.".into(), p.accent)),
+            }
+        } else if send.active_draft_uncertain() {
+            status_lines.push((UNCERTAIN_NOTICE.to_string(), p.error));
+        } else {
+            status_lines.push((send.readiness_status(), p.muted));
+        }
+    }
+    if send.deferred_front().is_some() {
+        status_lines.push((
+            "Failed draft saved; Ctrl+R or Recover restores it in its original context.".into(),
+            p.muted,
+        ));
+    }
+    status_lines
+}
+
+fn composer_hint(prompt: Option<&NewChatPrompt>) -> &'static str {
+    if prompt.is_some() {
+        match prompt {
+            Some(NewChatPrompt::Recipient) => {
+                "Enter continues to the message · Esc cancels · no daemon draft writes"
+            }
+            _ => "Enter sends to this address · Esc cancels · no daemon draft writes · one send at a time",
+        }
+    } else {
+        "Enter sends · Ctrl+R recovers · no daemon draft writes · one send at a time"
+    }
+}
+
+fn wrapped_line_count(text: &str, characters_per_line: f32) -> usize {
+    let characters = text.chars().count().max(1) as f32;
+    let per_line = characters_per_line.max(1.0);
+    (characters / per_line).ceil().max(1.0) as usize
+}
+
+fn composer_overlay_reserve(
+    layout: LayoutMode,
+    viewport_width: f32,
+    status_lines: &[(String, u32)],
+    hint: &str,
+) -> f32 {
+    let mobile = layout.is_mobile();
+    let wrapper_width = if mobile {
+        viewport_width - 32.0
+    } else {
+        (viewport_width - RAIL_WIDTH - 48.0).min(THREAD_MAX_WIDTH)
+    };
+    let content_width = (wrapper_width - 24.0).max(80.0);
+    let status_per_line = (content_width / 7.0).floor().max(1.0);
+    let hint_per_line = (content_width / 6.0).floor().max(1.0);
+    let mut status_height = 0.0;
+    for (index, (line, _)) in status_lines.iter().enumerate() {
+        if index > 0 {
+            status_height += 2.0;
+        }
+        status_height += wrapped_line_count(line, status_per_line) as f32 * 15.0;
+    }
+    let hint_height = wrapped_line_count(hint, hint_per_line) as f32 * 14.0;
+    let bottom_pad = if mobile { 14.0 } else { 18.0 };
+    let minimum = if mobile {
+        COMPOSER_RESERVE_MOBILE_PX
+    } else {
+        COMPOSER_RESERVE_DESKTOP_PX
+    };
+    // Surface (44), gap (6), footer padding (14), status/hint (dynamic), hint
+    // gap (4), outer top/bottom padding and a small safety margin (12).
+    let total = 44.0 + 6.0 + 14.0 + status_height + 4.0 + hint_height + bottom_pad + 4.0 + 8.0;
+    total.max(minimum).ceil()
+}
+
+fn section_selection_for_view(
+    show_home: bool,
+    selected: Option<ConversationCategory>,
+) -> Option<ConversationCategory> {
+    if show_home {
+        None
+    } else {
+        selected
+    }
+}
+
+fn selected_conversation_category(
+    conversations: &[ConversationItem],
+    selected: Option<&ConversationId>,
+) -> Option<ConversationCategory> {
+    let selected = selected?;
+    conversations
+        .iter()
+        .find(|conversation| &conversation.id == selected)
+        .map(|conversation| conversation.kind)
+}
+
+fn section_expanded_default(
+    mobile: bool,
+    category: ConversationCategory,
+    selected: Option<ConversationCategory>,
+) -> bool {
+    if mobile {
+        selected == Some(category)
+    } else {
+        true
+    }
+}
+
+fn resolved_section_expanded(
+    override_collapsed: Option<bool>,
+    mobile: bool,
+    category: ConversationCategory,
+    selected: Option<ConversationCategory>,
+) -> bool {
+    match override_collapsed {
+        Some(collapsed) => !collapsed,
+        None => section_expanded_default(mobile, category, selected),
     }
 }
 
@@ -322,7 +586,7 @@ struct BloomGpuiView {
     new_chat_from_home: bool,
     search_query: String,
     search_selected: usize,
-    collapsed_sections: [bool; 2],
+    collapsed_sections: [Option<bool>; 2],
     custom_background: Option<PathBuf>,
     background_status: Option<BackgroundStatus>,
     background_chooser_pending: bool,
@@ -344,20 +608,38 @@ impl BloomGpuiView {
             new_chat_from_home: false,
             search_query: String::new(),
             search_selected: 0,
-            collapsed_sections: [false; 2],
+            collapsed_sections: [None; 2],
             custom_background: None,
             background_status: None,
             background_chooser_pending: false,
         }
     }
 
-    fn section_expanded(&self, category: ConversationCategory) -> bool {
-        !self.collapsed_sections[category.index()]
+    fn section_expanded(&self, category: ConversationCategory, layout: LayoutMode) -> bool {
+        let selected = section_selection_for_view(
+            self.show_home,
+            selected_conversation_category(
+                &self.state.model.conversations,
+                self.state.model.selected.as_ref(),
+            ),
+        );
+        resolved_section_expanded(
+            self.collapsed_sections[category.index()],
+            layout.is_mobile(),
+            category,
+            selected,
+        )
     }
 
-    fn toggle_section(&mut self, category: ConversationCategory, cx: &mut Context<Self>) {
+    fn toggle_section(
+        &mut self,
+        category: ConversationCategory,
+        layout: LayoutMode,
+        cx: &mut Context<Self>,
+    ) {
         let index = category.index();
-        self.collapsed_sections[index] = !self.collapsed_sections[index];
+        let expanded = self.section_expanded(category, layout);
+        self.collapsed_sections[index] = Some(expanded);
         cx.notify();
     }
 
@@ -816,21 +1098,35 @@ impl Render for BloomGpuiView {
         let width = f32::from(window.viewport_size().width);
         let layout = LayoutMode::for_width(width);
         let p = palette(self.theme);
+        let title = window_title(
+            self.show_home,
+            self.state.send.in_new_chat(),
+            self.state.model.visible_title.as_deref(),
+        );
+        window.set_window_title(&title);
         let toggle = cx.listener(Self::toggle_theme);
 
         let rail = self.render_rail(&p, layout, toggle, cx);
         let pane = if self.show_home {
             self.render_home(&p, layout, window, cx).into_any_element()
         } else if self.state.send.in_new_chat() {
-            self.render_new_chat(&p, layout, cx).into_any_element()
+            self.render_new_chat(&p, layout, window, cx)
+                .into_any_element()
         } else {
-            self.render_transcript(&p, layout, cx).into_any_element()
+            self.render_transcript(&p, layout, window, cx)
+                .into_any_element()
         };
         let root = div()
+            .relative()
             .flex()
             .size_full()
+            .overflow_hidden()
             .bg(rgb(p.window_bg))
             .text_color(rgb(p.text))
+            .child(render_thread_background(
+                &p,
+                self.custom_background.as_deref(),
+            ))
             .on_action(cx.listener(Self::toggle_home_action))
             .on_action(cx.listener(Self::recover_action))
             .on_drop::<ExternalPaths>(cx.listener(Self::background_dropped));
@@ -844,63 +1140,106 @@ impl Render for BloomGpuiView {
 }
 
 fn render_thread_background(p: &Palette, custom_background: Option<&Path>) -> impl IntoElement {
+    let overlay_top = if custom_background.is_some() {
+        let alpha = (p.background_overlay_top & 0xff).max(0xa0) as u8;
+        rgba(rgba_with_alpha(p.background_overlay_top, alpha))
+    } else {
+        rgba(p.background_overlay_top)
+    };
     let mut background = div()
         .absolute()
         .inset_0()
         .overflow_hidden()
+        .child(div().absolute().inset_0().bg(linear_gradient(
+            155.0,
+            linear_color_stop(rgba(p.sky_top), 0.0),
+            linear_color_stop(rgba(p.sky_bottom), 1.0),
+        )))
         .child(
             div()
                 .absolute()
-                .top(px(-120.))
-                .right(px(-80.))
-                .size(px(440.))
+                .top(px(70.))
+                .right(px(300.))
+                .w(px(340.))
+                .h(px(340.))
                 .rounded_full()
-                .bg(rgba(p.glow_blue)),
+                .bg(rgba(rgba_with_alpha(p.moon, 0x20))),
         )
         .child(
             div()
                 .absolute()
-                .top(px(40.))
-                .right(px(80.))
-                .size(px(200.))
+                .top(px(175.))
+                .right(px(425.))
+                .size(px(96.))
                 .rounded_full()
-                .bg(rgba(p.glow_cyan)),
+                .bg(rgba(rgba_with_alpha(p.moon, 0x8a))),
         )
         .child(
             div()
                 .absolute()
-                .bottom(px(-220.))
+                .top(px(235.))
+                .right(px(40.))
+                .w(px(640.))
+                .h(px(230.))
+                .rounded_full()
+                .border_t_1()
+                .border_color(rgba(p.arc)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(265.))
+                .right(px(90.))
+                .w(px(540.))
+                .h(px(210.))
+                .rounded_full()
+                .border_t_1()
+                .border_color(rgba(p.arc)),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(-130.))
+                .left(px(-220.))
+                .right(px(-220.))
+                .h(px(360.))
+                .rounded_full()
+                .bg(rgba(p.ridge_far)),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(-210.))
+                .left(px(100.))
+                .right(px(-120.))
+                .h(px(380.))
+                .rounded_full()
+                .bg(rgba(p.ridge_mid)),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(-280.))
                 .left(px(-160.))
-                .right(px(-160.))
+                .right(px(150.))
                 .h(px(400.))
                 .rounded_full()
-                .bg(rgba(p.ridge)),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom(px(-180.))
-                .left(px(-100.))
-                .size(px(460.))
-                .rounded_full()
-                .bg(rgba(p.glow_lavender)),
+                .bg(rgba(p.ridge_near)),
         );
     if let Some(path) = custom_background {
-        background = background
-            .child(
-                img(path.to_path_buf())
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Cover),
-            )
-            .child(div().absolute().inset_0().bg(linear_gradient(
-                180.0,
-                linear_color_stop(rgba(p.background_overlay_top), 0.0),
-                linear_color_stop(rgba(p.background_overlay_bottom), 1.0),
-            )));
+        background = background.child(
+            img(path.to_path_buf())
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Cover),
+        );
     }
-    background
+    background.child(div().absolute().inset_0().bg(linear_gradient(
+        180.0,
+        linear_color_stop(overlay_top, 0.0),
+        linear_color_stop(rgba(p.background_overlay_bottom), 1.0),
+    )))
 }
 
 fn normalize_background_extension(extension: &str) -> Option<&'static str> {
@@ -1064,18 +1403,90 @@ impl BloomGpuiView {
             }
         );
 
-        let mut rows = if mobile {
-            div()
-                .id("conversation-strip")
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px(px(12.))
-                .pb(px(10.))
-                .overflow_x_scroll()
+        let empty_label = if self.state.model.loading {
+            "Loading conversations..."
         } else {
-            div()
+            "No conversations"
+        };
+        let rows = if mobile {
+            let mut sections = div().id("conversation-sections").flex().flex_col().w_full();
+            if conversation_count == 0 {
+                sections = sections.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.muted))
+                        .child(empty_label),
+                );
+            } else {
+                for category in ConversationCategory::ALL {
+                    let entries = section_entries(&self.state.model.conversations, category);
+                    let expanded = self.section_expanded(category, layout);
+                    let on_toggle = cx.listener(
+                        move |this: &mut Self,
+                              _: &ClickEvent,
+                              _: &mut Window,
+                              cx: &mut Context<Self>| {
+                            this.toggle_section(category, layout, cx);
+                        },
+                    );
+                    sections = sections.child(section_header(
+                        category,
+                        entries.len(),
+                        expanded,
+                        p,
+                        true,
+                        on_toggle,
+                    ));
+                    if expanded {
+                        let mut strip = div()
+                            .id(("conversation-strip", category.index()))
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap_2()
+                            .px(px(12.))
+                            .pb(px(8.))
+                            .overflow_x_scroll();
+                        if entries.is_empty() {
+                            strip = strip.child(
+                                div()
+                                    .flex_none()
+                                    .py_1()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child("No conversations"),
+                            );
+                        }
+                        for (index, conversation) in entries {
+                            let selected =
+                                self.state.model.selected.as_ref() == Some(&conversation.id);
+                            let id = conversation.id.clone();
+                            let on_click = cx.listener(
+                                move |this: &mut Self,
+                                      _: &ClickEvent,
+                                      _: &mut Window,
+                                      cx: &mut Context<Self>| {
+                                    this.select_conversation(id.clone(), cx);
+                                },
+                            );
+                            strip = strip.child(conversation_row(
+                                conversation,
+                                index,
+                                selected,
+                                p,
+                                true,
+                                on_click,
+                            ));
+                        }
+                        sections = sections.child(strip);
+                    }
+                }
+            }
+            sections
+        } else {
+            let mut list = div()
                 .id("conversation-list")
                 .flex()
                 .flex_col()
@@ -1084,98 +1495,99 @@ impl BloomGpuiView {
                 .pb_2()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-        };
-        if conversation_count == 0 {
-            rows = rows.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child(if self.state.model.loading {
-                        "Loading conversations..."
-                    } else {
-                        "No conversations"
-                    }),
-            );
-        } else {
-            // Once conversations load, both honest domain sections are always
-            // present, including empty ones with a zero count. Collapsing only
-            // hides rows here: model order and selection never change.
-            for category in ConversationCategory::ALL {
-                let entries = section_entries(&self.state.model.conversations, category);
-                let expanded = self.section_expanded(category);
-                let on_toggle = cx.listener(
-                    move |this: &mut Self,
-                          _: &ClickEvent,
-                          _: &mut Window,
-                          cx: &mut Context<Self>| {
-                        this.toggle_section(category, cx);
-                    },
+                .overflow_y_scroll();
+            if conversation_count == 0 {
+                list = list.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.muted))
+                        .child(empty_label),
                 );
-                rows = rows.child(section_header(
-                    category,
-                    entries.len(),
-                    expanded,
-                    p,
-                    mobile,
-                    on_toggle,
-                ));
-                if expanded {
-                    if entries.is_empty() {
-                        rows = rows.child(
-                            div()
-                                .flex_none()
-                                .px_3()
-                                .py_1()
-                                .text_xs()
-                                .text_color(rgb(p.muted))
-                                .child("No conversations"),
-                        );
-                    }
-                    for (index, conversation) in entries {
-                        let selected = self.state.model.selected.as_ref() == Some(&conversation.id);
-                        let id = conversation.id.clone();
-                        let on_click = cx.listener(
-                            move |this: &mut Self,
-                                  _: &ClickEvent,
-                                  _: &mut Window,
-                                  cx: &mut Context<Self>| {
-                                this.select_conversation(id.clone(), cx);
-                            },
-                        );
-                        rows = rows.child(conversation_row(
-                            conversation,
-                            index,
-                            selected,
-                            p,
-                            mobile,
-                            on_click,
-                        ));
+            } else {
+                // Once conversations load, both honest domain sections are always
+                // present, including empty ones with a zero count. Collapsing only
+                // hides rows here: model order and selection never change.
+                for category in ConversationCategory::ALL {
+                    let entries = section_entries(&self.state.model.conversations, category);
+                    let expanded = self.section_expanded(category, layout);
+                    let on_toggle = cx.listener(
+                        move |this: &mut Self,
+                              _: &ClickEvent,
+                              _: &mut Window,
+                              cx: &mut Context<Self>| {
+                            this.toggle_section(category, layout, cx);
+                        },
+                    );
+                    list = list.child(section_header(
+                        category,
+                        entries.len(),
+                        expanded,
+                        p,
+                        false,
+                        on_toggle,
+                    ));
+                    if expanded {
+                        if entries.is_empty() {
+                            list = list.child(
+                                div()
+                                    .flex_none()
+                                    .px_3()
+                                    .py_1()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child("No conversations"),
+                            );
+                        }
+                        for (index, conversation) in entries {
+                            let selected =
+                                self.state.model.selected.as_ref() == Some(&conversation.id);
+                            let id = conversation.id.clone();
+                            let on_click = cx.listener(
+                                move |this: &mut Self,
+                                      _: &ClickEvent,
+                                      _: &mut Window,
+                                      cx: &mut Context<Self>| {
+                                    this.select_conversation(id.clone(), cx);
+                                },
+                            );
+                            list = list.child(conversation_row(
+                                conversation,
+                                index,
+                                selected,
+                                p,
+                                false,
+                                on_click,
+                            ));
+                        }
                     }
                 }
             }
-        }
+            list
+        };
 
         let theme_toggle = div()
             .id("theme-toggle")
-            .px_2()
-            .py_1()
+            .px(px(8.))
+            .py(px(5.))
             .rounded_md()
             .bg(rgb(p.button_bg))
             .border_1()
             .border_color(rgb(p.border))
-            .text_xs()
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(rgb(p.text))
             .cursor_pointer()
+            .hover(|style| style.bg(rgba(p.hover_bg)))
             .on_click(toggle)
             .child(self.theme.label());
 
         let home_control = div()
             .id("home-toggle")
-            .px_2()
-            .py_1()
+            .px(px(8.))
+            .py(px(5.))
             .rounded_md()
             .bg(if self.show_home {
                 rgba(p.selected_bg)
@@ -1184,9 +1596,12 @@ impl BloomGpuiView {
             })
             .border_1()
             .border_color(rgb(if self.show_home { p.accent } else { p.border }))
-            .text_xs()
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(rgb(if self.show_home { p.accent } else { p.text }))
             .cursor_pointer()
+            .hover(|style| style.bg(rgba(p.hover_bg)))
             .on_click(cx.listener(Self::home_clicked))
             .child("Home");
 
@@ -1196,8 +1611,8 @@ impl BloomGpuiView {
             .flex()
             .items_center()
             .justify_center()
-            .px_2()
-            .py_1()
+            .px(px(8.))
+            .py(px(4.))
             .rounded_md()
             .bg(if new_chat_active {
                 rgba(p.selected_bg)
@@ -1210,6 +1625,7 @@ impl BloomGpuiView {
             .line_height(px(16.))
             .text_color(rgb(if new_chat_active { p.accent } else { p.text }))
             .cursor_pointer()
+            .hover(|style| style.bg(rgba(p.hover_bg)))
             .on_click(cx.listener(Self::new_chat_clicked))
             .child("+");
 
@@ -1221,15 +1637,17 @@ impl BloomGpuiView {
             .justify_between()
             .gap_2()
             .w_full()
-            .px_2()
-            .py_1()
+            .px(px(10.))
+            .py(px(7.))
             .rounded_lg()
             .bg(rgb(p.input_bg))
             .border_1()
             .border_color(rgb(p.border))
-            .text_xs()
+            .text_size(px(12.))
+            .line_height(px(16.))
             .text_color(rgb(p.muted))
             .cursor_pointer()
+            .hover(|style| style.bg(rgba(p.hover_bg)))
             .on_click(cx.listener(Self::search_clicked))
             .child(
                 div()
@@ -1240,7 +1658,14 @@ impl BloomGpuiView {
                     .child("⌕")
                     .child("Search"),
             )
-            .child(div().text_color(rgb(p.subtle)).child("Ctrl K"));
+            .child(
+                div()
+                    .font_family(MONO_FONT_FAMILY)
+                    .text_size(px(10.))
+                    .line_height(px(14.))
+                    .text_color(rgb(p.subtle))
+                    .child("Ctrl K"),
+            );
 
         let background_label = if self.background_chooser_pending {
             "Choosing..."
@@ -1249,19 +1674,22 @@ impl BloomGpuiView {
         };
         let background_control = div()
             .id("background-picker")
-            .px_2()
-            .py_1()
+            .px(px(8.))
+            .py(px(5.))
             .rounded_md()
             .bg(rgb(p.button_bg))
             .border_1()
             .border_color(rgb(p.border))
-            .text_xs()
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(rgb(if self.background_chooser_pending {
                 p.muted
             } else {
                 p.text
             }))
             .cursor_pointer()
+            .hover(|style| style.bg(rgba(p.hover_bg)))
             .on_click(cx.listener(Self::background_clicked))
             .child(background_label);
         let mut background_controls = div()
@@ -1274,15 +1702,18 @@ impl BloomGpuiView {
             background_controls = background_controls.child(
                 div()
                     .id("background-reset")
-                    .px_2()
-                    .py_1()
+                    .px(px(8.))
+                    .py(px(5.))
                     .rounded_md()
                     .bg(rgb(p.button_bg))
                     .border_1()
                     .border_color(rgb(p.border))
-                    .text_xs()
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(p.text))
                     .cursor_pointer()
+                    .hover(|style| style.bg(rgba(p.hover_bg)))
                     .on_click(cx.listener(Self::reset_background_clicked))
                     .child("Reset"),
             );
@@ -1291,6 +1722,7 @@ impl BloomGpuiView {
         if let Some(status) = &self.background_status {
             background_section = background_section.child(
                 div()
+                    .font_family(MONO_FONT_FAMILY)
                     .text_size(px(10.))
                     .line_height(px(14.))
                     .line_clamp(2)
@@ -1299,10 +1731,17 @@ impl BloomGpuiView {
             );
         }
 
-        let mut rail = div().flex().flex_col().flex_none().bg(rgb(p.sidebar_bg));
+        let mut rail = div()
+            .id("rail")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .bg(rgba(rgba_with_alpha(p.sidebar_bg, p.rail_alpha)));
         if mobile {
             rail = rail
                 .w_full()
+                .max_h(px(340.))
+                .overflow_y_scroll()
                 .border_b_1()
                 .border_color(rgb(p.border))
                 .child(
@@ -1314,7 +1753,7 @@ impl BloomGpuiView {
                         .gap_3()
                         .px(px(12.))
                         .pt(px(10.))
-                        .pb_1()
+                        .pb(px(4.))
                         .child(
                             div()
                                 .flex()
@@ -1323,13 +1762,16 @@ impl BloomGpuiView {
                                 .min_w_0()
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .text_size(px(13.))
+                                        .line_height(px(16.))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .child("Bloom"),
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .font_family(MONO_FONT_FAMILY)
+                                        .text_size(px(10.))
+                                        .line_height(px(14.))
                                         .text_color(rgb(p.subtle))
                                         .truncate()
                                         .child(status_line),
@@ -1351,11 +1793,13 @@ impl BloomGpuiView {
                 .child(div().px(px(12.)).pb_2().child(background_section))
                 .child(
                     div()
-                        .px(px(12.))
-                        .pb_1()
+                        .px(px(18.))
+                        .pb(px(4.))
+                        .font_family(MONO_FONT_FAMILY)
                         .text_size(px(10.))
+                        .line_height(px(14.))
                         .text_color(rgb(p.muted))
-                        .child("Your chats"),
+                        .child("YOUR CHATS"),
                 );
         } else {
             rail = rail
@@ -1378,10 +1822,11 @@ impl BloomGpuiView {
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
-                                .px(px(4.))
+                                .px(px(6.))
                                 .child(
                                     div()
-                                        .text_base()
+                                        .text_size(px(13.))
+                                        .line_height(px(16.))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .child("Bloom"),
                                 )
@@ -1399,8 +1844,10 @@ impl BloomGpuiView {
                         )
                         .child(
                             div()
-                                .px(px(4.))
-                                .text_xs()
+                                .px(px(6.))
+                                .font_family(MONO_FONT_FAMILY)
+                                .text_size(px(10.))
+                                .line_height(px(14.))
                                 .text_color(rgb(p.subtle))
                                 .truncate()
                                 .child(status_line),
@@ -1412,9 +1859,11 @@ impl BloomGpuiView {
                     div()
                         .px(px(20.))
                         .pb_1()
+                        .font_family(MONO_FONT_FAMILY)
                         .text_size(px(10.))
+                        .line_height(px(14.))
                         .text_color(rgb(p.muted))
-                        .child("Your chats"),
+                        .child("YOUR CHATS"),
                 );
         }
         rail = rail.child(rows);
@@ -1425,7 +1874,9 @@ impl BloomGpuiView {
                     .py(px(12.))
                     .border_t_1()
                     .border_color(rgb(p.border))
-                    .text_xs()
+                    .font_family(MONO_FONT_FAMILY)
+                    .text_size(px(10.))
+                    .line_height(px(14.))
                     .text_color(rgb(p.subtle))
                     .child("Explicit socket · send gated by readiness"),
             );
@@ -1437,6 +1888,7 @@ impl BloomGpuiView {
         &mut self,
         p: &Palette,
         layout: LayoutMode,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let message_count = self.state.model.transcript.len();
@@ -1478,10 +1930,19 @@ impl BloomGpuiView {
             if message_count == 1 { "" } else { "s" }
         );
         let horizontal_pad = if mobile { px(16.) } else { px(24.) };
+        let status_lines = composer_status_lines(&self.state.send, p);
+        let hint = composer_hint(self.state.send.new_chat_prompt().as_ref());
+        let composer_reserve = px(composer_overlay_reserve(
+            layout,
+            f32::from(window.viewport_size().width),
+            &status_lines,
+            hint,
+        ));
 
         let mut header_text = div().flex().flex_col().gap_0p5().min_w_0().flex_1().child(
             div()
-                .text_base()
+                .text_size(px(14.))
+                .line_height(px(18.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .truncate()
                 .child(title),
@@ -1489,10 +1950,31 @@ impl BloomGpuiView {
         if let Some(error) = &self.state.model.error {
             header_text = header_text.child(
                 div()
-                    .text_xs()
+                    .text_size(px(11.))
+                    .line_height(px(15.))
                     .text_color(rgb(p.error))
                     .truncate()
                     .child(error.clone()),
+            );
+        }
+        let mut header_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .w_full()
+            .max_w(px(THREAD_MAX_WIDTH))
+            .child(header_text);
+        if show_thread_metadata(mobile) {
+            header_row = header_row.child(
+                div()
+                    .flex_none()
+                    .font_family(MONO_FONT_FAMILY)
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .text_color(rgb(p.muted))
+                    .child(format!("{participant_label} · {message_label}")),
             );
         }
         let header = div()
@@ -1503,24 +1985,7 @@ impl BloomGpuiView {
             .px(horizontal_pad)
             .pt(if mobile { px(12.) } else { px(18.) })
             .pb_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .w_full()
-                    .max_w(px(THREAD_MAX_WIDTH))
-                    .child(header_text)
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(rgb(p.muted))
-                            .child(format!("{participant_label} · {message_label}")),
-                    ),
-            );
+            .child(header_row);
 
         let body = if message_count == 0 {
             let message = if self.state.model.error.is_some() {
@@ -1539,7 +2004,9 @@ impl BloomGpuiView {
                 .items_center()
                 .justify_center()
                 .px(horizontal_pad)
-                .text_sm()
+                .pb(composer_reserve)
+                .text_size(px(13.))
+                .line_height(px(18.))
                 .text_color(rgb(p.muted))
                 .child(message)
                 .into_any_element()
@@ -1558,6 +2025,7 @@ impl BloomGpuiView {
                 .justify_center()
                 .w_full()
                 .px(horizontal_pad)
+                .pb(composer_reserve)
                 .child(
                     div()
                         .w_full()
@@ -1577,14 +2045,9 @@ impl BloomGpuiView {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .bg(rgb(p.chat_bg))
-            .child(render_thread_background(
-                p,
-                self.custom_background.as_deref(),
-            ))
             .child(header)
             .child(body)
-            .child(self.render_composer(p, layout, cx))
+            .child(self.render_composer(p, layout, window, cx))
     }
 
     fn render_home(
@@ -1619,18 +2082,12 @@ impl BloomGpuiView {
             .flex()
             .flex_row()
             .items_center()
-            .gap_3()
+            .gap(px(10.))
             .w_full()
             .px(px(14.))
-            .py(px(11.))
+            .py(px(10.))
             .rounded_2xl()
             .bg(rgb(p.composer_bg))
-            .border_1()
-            .border_color(if focused {
-                rgb(p.accent)
-            } else {
-                rgba(p.composer_border)
-            })
             .key_context("Search")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
@@ -1661,7 +2118,9 @@ impl BloomGpuiView {
             .child(
                 div()
                     .flex_none()
-                    .text_xs()
+                    .font_family(MONO_FONT_FAMILY)
+                    .text_size(px(11.))
+                    .line_height(px(15.))
                     .text_color(rgb(p.subtle))
                     .child("↵"),
             );
@@ -1669,13 +2128,14 @@ impl BloomGpuiView {
         let search = div().w_full().max_w(px(THREAD_MAX_WIDTH)).child(
             div()
                 .w_full()
-                .rounded_3xl()
-                .p(px(3.))
-                .bg(if focused {
-                    rgba(p.selected_bg)
-                } else {
-                    rgba(0x00000000)
-                })
+                .rounded_2xl()
+                .p(px(1.))
+                .bg(linear_gradient(
+                    120.0,
+                    linear_color_stop(rgba(p.field_gradient_start), 0.0),
+                    linear_color_stop(rgba(p.field_gradient_end), 1.0),
+                ))
+                .shadow(surface_shadow(p, focused))
                 .child(search_field),
         );
 
@@ -1688,7 +2148,8 @@ impl BloomGpuiView {
                 .rounded_xl()
                 .bg(rgb(p.composer_bg))
                 .border_1()
-                .border_color(rgb(p.border));
+                .border_color(rgb(p.border))
+                .shadow(surface_shadow(p, false));
             if match_count == 0 {
                 let clear_click = cx.listener(Self::clear_search_clicked);
                 results_area = results_area.child(
@@ -1699,17 +2160,23 @@ impl BloomGpuiView {
                         .p_3()
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
                                 .text_color(rgb(p.subtle))
-                                .child(format!("No conversations match \"{trimmed}\".")),
+                                .child(empty_search_copy()),
                         )
                         .child(
                             div()
                                 .id("clear-search")
                                 .mt_1()
-                                .text_xs()
+                                .px(px(6.))
+                                .py(px(3.))
+                                .rounded_md()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
                                 .text_color(rgb(p.accent))
                                 .cursor_pointer()
+                                .hover(|style| style.bg(rgba(p.hover_bg)))
                                 .on_click(clear_click)
                                 .child("Clear search"),
                         ),
@@ -1749,12 +2216,16 @@ impl BloomGpuiView {
                                 rgba(0x00000000)
                             })
                             .cursor_pointer()
+                            .hover(move |style| {
+                                style.bg(rgba(if selected { p.selected_bg } else { p.hover_bg }))
+                            })
                             .on_click(on_click)
                             .child(
                                 div()
                                     .w_full()
                                     .truncate()
-                                    .text_sm()
+                                    .text_size(px(14.))
+                                    .line_height(px(18.))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text))
                                     .child(title),
@@ -1763,7 +2234,8 @@ impl BloomGpuiView {
                                 div()
                                     .w_full()
                                     .truncate()
-                                    .text_xs()
+                                    .text_size(px(11.))
+                                    .line_height(px(15.))
                                     .text_color(rgb(p.muted))
                                     .child(subtitle),
                             ),
@@ -1781,40 +2253,58 @@ impl BloomGpuiView {
             "Enter opens the selected result · Up/Down moves · Esc clears the query".to_string()
         };
 
+        let (heading_size, heading_line) = home_heading_metrics(mobile);
         let copy = div()
             .flex()
             .flex_col()
             .w_full()
             .max_w(px(THREAD_MAX_WIDTH))
+            .mt(px(home_copy_top_offset(mobile)))
             .gap_2()
             .child(
                 div()
-                    .text_size(px(10.))
+                    .font_family(MONO_FONT_FAMILY)
+                    .text_size(px(TYPE_EYEBROW_PX))
+                    .line_height(px(15.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(p.accent))
                     .child("A QUIETER PLACE TO CATCH UP"),
             )
             .child(
                 div()
-                    .text_size(px(if mobile { 30. } else { 43. }))
-                    .line_height(px(if mobile { 34. } else { 48. }))
+                    .flex()
+                    .flex_col()
+                    .text_size(px(heading_size))
+                    .line_height(px(heading_line))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Where would you like to pick up?"),
+                    .text_color(rgb(p.text))
+                    .child("Where would you like")
+                    .child("to pick up?"),
             )
             .child(
                 div()
                     .text_size(px(15.))
+                    .line_height(px(22.))
                     .text_color(rgb(p.subtle))
                     .child("Search across your conversations."),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(11.))
+                    .line_height(px(16.))
                     .text_color(rgb(p.muted))
-                    .child("Search is local: it checks only the conversation titles and recent previews loaded in this window. New chat starts a conversation from a recipient address."),
+                    .child("Search is local to loaded titles and previews. New chat starts from a recipient address."),
             )
             .child(div().pt_2().child(search))
             .child(results_area)
-            .child(div().text_xs().text_color(rgb(p.subtle)).child(hint));
+            .child(
+                div()
+                    .font_family(MONO_FONT_FAMILY)
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .text_color(rgb(p.subtle))
+                    .child(hint),
+            );
 
         div()
             .relative()
@@ -1825,17 +2315,13 @@ impl BloomGpuiView {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .bg(rgb(p.chat_bg))
-            .child(render_thread_background(
-                p,
-                self.custom_background.as_deref(),
-            ))
             .child(
                 div()
                     .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
+                    .items_center()
                     .justify_center()
                     .w_full()
                     .px(horizontal_pad)
@@ -1848,11 +2334,20 @@ impl BloomGpuiView {
         &self,
         p: &Palette,
         layout: LayoutMode,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mobile = layout.is_mobile();
         let horizontal_pad = if mobile { px(16.) } else { px(24.) };
         let vertical_pad = if mobile { px(12.) } else { px(24.) };
+        let status_lines = composer_status_lines(&self.state.send, p);
+        let hint = composer_hint(self.state.send.new_chat_prompt().as_ref());
+        let composer_reserve = px(composer_overlay_reserve(
+            layout,
+            f32::from(window.viewport_size().width),
+            &status_lines,
+            hint,
+        ));
         let (step, copy) = match self.state.send.new_chat_prompt() {
             Some(NewChatPrompt::Recipient) => (
                 "STEP 1 OF 2 · RECIPIENT",
@@ -1888,13 +2383,16 @@ impl BloomGpuiView {
                     .flex_1()
                     .child(
                         div()
-                            .text_base()
+                            .text_size(px(14.))
+                            .line_height(px(18.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("New conversation"),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_size(px(11.))
+                            .line_height(px(15.))
                             .text_color(rgb(p.muted))
                             .truncate()
                             .child(step),
@@ -1904,15 +2402,18 @@ impl BloomGpuiView {
                 div()
                     .id("cancel-new-chat")
                     .flex_none()
-                    .px_2()
-                    .py_1()
+                    .px(px(8.))
+                    .py(px(5.))
                     .rounded_md()
                     .bg(rgb(p.button_bg))
                     .border_1()
                     .border_color(rgb(p.border))
-                    .text_xs()
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(p.text))
                     .cursor_pointer()
+                    .hover(|style| style.bg(rgba(p.hover_bg)))
                     .on_click(cancel_click)
                     .child("Cancel"),
             );
@@ -1923,7 +2424,8 @@ impl BloomGpuiView {
             .items_center()
             .justify_center()
             .px(horizontal_pad)
-            .py(vertical_pad)
+            .pt(vertical_pad)
+            .pb(composer_reserve)
             .child(
                 div()
                     .flex()
@@ -1931,14 +2433,29 @@ impl BloomGpuiView {
                     .gap_2()
                     .w_full()
                     .max_w(px(THREAD_MAX_WIDTH))
-                    .child(div().text_xs().text_color(rgb(p.accent)).child(step))
+                    .child(
+                        div()
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_size(px(TYPE_EYEBROW_PX))
+                            .line_height(px(15.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.accent))
+                            .child(step),
+                    )
                     .child(
                         div()
                             .text_size(px(if mobile { 24. } else { 32. }))
+                            .line_height(px(if mobile { 28. } else { 38. }))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Who are you writing to?"),
                     )
-                    .child(div().text_sm().text_color(rgb(p.subtle)).child(copy)),
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .line_height(px(22.))
+                            .text_color(rgb(p.subtle))
+                            .child(copy),
+                    ),
             );
         div()
             .relative()
@@ -1949,79 +2466,57 @@ impl BloomGpuiView {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .bg(rgb(p.chat_bg))
-            .child(render_thread_background(
-                p,
-                self.custom_background.as_deref(),
-            ))
             .child(header)
             .child(body)
-            .child(self.render_composer(p, layout, cx))
+            .child(self.render_composer(p, layout, window, cx))
     }
 
     fn render_composer(
         &self,
         p: &Palette,
         layout: LayoutMode,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let send = &self.state.send;
-        let mut status_lines: Vec<(String, u32)> = Vec::new();
-        if let Some(error) = send.error() {
-            status_lines.push((error.to_string(), p.error));
-        }
-        if let Some(notice) = send.notice() {
-            status_lines.push((notice.to_string(), p.muted));
-        }
-        if send.error().is_none() && send.notice().is_none() {
-            if let Some(feedback) = send.visible_feedback() {
-                match feedback.phase {
-                    SendPhase::Sending => status_lines.push(("Sending...".into(), p.muted)),
-                    SendPhase::Sent => status_lines.push(("Message sent.".into(), p.accent)),
-                }
-            } else if send.active_draft_uncertain() {
-                status_lines.push((UNCERTAIN_NOTICE.to_string(), p.error));
-            } else {
-                status_lines.push((send.readiness_status(), p.muted));
-            }
-        }
-        if send.deferred_front().is_some() {
-            status_lines.push((
-                "Failed draft saved; Ctrl+R or Recover restores it in its original context.".into(),
-                p.muted,
-            ));
-        }
-
+        let status_lines = composer_status_lines(send, p);
         let prompt = send.new_chat_prompt();
         let draft_empty = send.active_draft().trim().is_empty();
         let sending = send.pending_send_attempt().is_some();
         let send_enabled = !draft_empty && !sending;
-        let send_label = if sending {
-            "Sending..."
+        let send_label = send_button_label(prompt.as_ref(), sending);
+        let send_icon = if sending {
+            ""
         } else if matches!(prompt, Some(NewChatPrompt::Recipient)) {
-            "Next"
+            "›"
         } else {
-            "Send"
+            "↵"
         };
         let send_click = cx.listener(Self::submit_clicked);
         let recover_click = cx.listener(Self::recover_clicked);
+        let focused = self.focus_handle.is_focused(window);
 
         let mut status = div().flex().flex_col().gap_0p5().w_full();
         for (line, color) in status_lines {
-            status = status.child(div().text_xs().text_color(rgb(color)).child(line));
+            status = status.child(
+                div()
+                    .font_family(MONO_FONT_FAMILY)
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .text_color(rgb(color))
+                    .child(line),
+            );
         }
 
         let mut composer = div()
             .flex()
             .flex_row()
-            .items_center()
+            .items_end()
             .gap_2()
-            .px(px(12.))
-            .py(px(8.))
+            .px(if layout.is_mobile() { px(12.) } else { px(15.) })
+            .py(px(9.))
             .rounded_2xl()
             .bg(rgb(p.composer_bg))
-            .border_1()
-            .border_color(rgba(p.composer_border))
             .key_context("Composer")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
@@ -2045,9 +2540,11 @@ impl BloomGpuiView {
             composer = composer.child(
                 div()
                     .flex_none()
-                    .max_w(px(180.))
+                    .max_w(px(if layout.is_mobile() { 96. } else { 180. }))
                     .truncate()
-                    .text_xs()
+                    .font_family(MONO_FONT_FAMILY)
+                    .text_size(px(11.))
+                    .line_height(px(15.))
                     .text_color(rgb(p.muted))
                     .child(label),
             );
@@ -2057,7 +2554,7 @@ impl BloomGpuiView {
                 .flex_1()
                 .min_w_0()
                 .h(px(24.))
-                .text_size(px(14.))
+                .text_size(px(TYPE_MESSAGE_PX))
                 .line_height(px(22.))
                 .child(TextElement { input: cx.entity() }),
         );
@@ -2067,72 +2564,112 @@ impl BloomGpuiView {
                 div()
                     .id("recover-button")
                     .flex_none()
-                    .px_3()
-                    .py_1()
+                    .px(px(10.))
+                    .py(px(5.))
                     .rounded_full()
                     .bg(rgb(p.button_bg))
                     .border_1()
                     .border_color(rgb(p.border))
-                    .text_xs()
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(if send.can_recover_deferred_now() {
                         p.accent
                     } else {
                         p.muted
                     }))
                     .cursor_pointer()
+                    .hover(|style| style.bg(rgba(p.hover_bg)))
                     .on_click(recover_click)
                     .child("Recover draft"),
             );
         }
-        composer = composer.child(
-            div()
-                .id("send-button")
-                .flex_none()
-                .px_3()
-                .py_1()
-                .rounded_full()
-                .bg(rgb(if send_enabled { p.accent } else { p.button_bg }))
-                .border_1()
-                .border_color(rgb(if send_enabled { p.accent } else { p.border }))
-                .text_xs()
-                .text_color(rgb(if send_enabled { p.accent_text } else { p.muted }))
-                .cursor_pointer()
-                .on_click(send_click)
-                .child(send_label),
-        );
+        let mut send_button = div()
+            .id("send-button")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .flex_none()
+            .gap_1()
+            .px(px(10.))
+            .py(px(5.))
+            .rounded_full()
+            .bg(rgb(if send_enabled { p.accent } else { p.button_bg }))
+            .border_1()
+            .border_color(rgb(if send_enabled { p.accent } else { p.border }))
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgb(if send_enabled { p.accent_text } else { p.muted }))
+            .cursor_pointer()
+            .on_click(send_click);
+        if !send_icon.is_empty() {
+            send_button = send_button.child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(14.))
+                    .child(send_icon),
+            );
+        }
+        send_button = send_button.child(div().child(send_label));
+        composer = composer.child(send_button);
+
+        let composer_surface = div()
+            .w_full()
+            .rounded_2xl()
+            .p(px(1.))
+            .bg(linear_gradient(
+                115.0,
+                linear_color_stop(rgba(p.field_gradient_start), 0.0),
+                linear_color_stop(rgba(p.field_gradient_end), 1.0),
+            ))
+            .shadow(surface_shadow(p, focused))
+            .child(composer);
+
+        let hint = composer_hint(prompt.as_ref());
+        let footer = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .px(px(12.))
+            .py(px(7.))
+            .rounded_xl()
+            .bg(rgba(rgba_with_alpha(p.composer_bg, p.rail_alpha)))
+            .child(status)
+            .child(
+                div()
+                    .font_family(MONO_FONT_FAMILY)
+                    .text_size(px(10.))
+                    .line_height(px(14.))
+                    .text_color(rgb(p.subtle))
+                    .child(hint),
+            );
 
         let horizontal_pad = if layout.is_mobile() { px(16.) } else { px(24.) };
-        let bottom_pad = if layout.is_mobile() { px(14.) } else { px(20.) };
+        let bottom_pad = if layout.is_mobile() { px(14.) } else { px(18.) };
 
         div()
+            .absolute()
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(0.))
             .flex()
-            .flex_none()
             .justify_center()
             .w_full()
             .px(horizontal_pad)
-            .pt_2()
+            .pt(px(4.))
             .pb(bottom_pad)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(px(6.))
                     .w_full()
                     .max_w(px(THREAD_MAX_WIDTH))
-                    .child(composer)
-                    .child(status)
-                    .child(div().text_xs().text_color(rgb(p.subtle)).child(
-                        if prompt.is_some() {
-                            match prompt {
-                                Some(NewChatPrompt::Recipient) => {
-                                    "Enter continues to the message · Esc cancels · no daemon draft writes"
-                                }
-                                _ => "Enter sends to this address · Esc cancels · no daemon draft writes · one send at a time",
-                            }
-                        } else {
-                            "Enter sends · Ctrl+R recovers · no daemon draft writes · one send at a time"
-                        },
-                    )),
+                    .child(composer_surface)
+                    .child(footer),
             )
     }
 }
@@ -2194,56 +2731,70 @@ fn section_header(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = if mobile {
-        category.short_label().to_string()
+        category.short_label().to_uppercase()
     } else {
         category.section_label().to_uppercase()
     };
     let chevron = if expanded { "⌄" } else { "›" };
-    let header = div()
+    let count_badge = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(mobile, |this| {
+            this.px(px(5.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(p.border))
+        })
+        .font_family(MONO_FONT_FAMILY)
+        .text_size(px(TYPE_LABEL_PX))
+        .line_height(px(14.))
+        .text_color(rgb(p.subtle))
+        .child(count.to_string());
+    div()
         .id(("section-toggle", category.index() * 2 + usize::from(mobile)))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .gap_2()
-        .px_2()
-        .py_1()
+        .w_full()
+        .px(if mobile { px(10.) } else { px(8.) })
+        .py(px(5.))
         .rounded_md()
         .cursor_pointer()
+        .hover(|style| style.bg(rgba(p.hover_bg)))
         .on_click(on_click)
         .child(
             div()
                 .min_w_0()
+                .flex_1()
                 .truncate()
-                .text_size(px(10.))
+                .font_family(MONO_FONT_FAMILY)
+                .text_size(px(TYPE_FOLDER_PX))
+                .line_height(px(14.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(if mobile { p.text } else { p.muted }))
+                .text_color(rgb(p.text))
                 .child(label),
         )
         .child(
             div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
                 .flex_none()
-                .text_size(px(10.))
-                .text_color(rgb(p.muted))
-                .child(count.to_string()),
+                .child(count_badge)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(TYPE_LABEL_PX))
+                        .line_height(px(14.))
+                        .text_color(rgb(p.subtle))
+                        .child(chevron),
+                ),
         )
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(10.))
-                .text_color(rgb(p.subtle))
-                .child(chevron),
-        );
-    if mobile {
-        header
-            .flex_none()
-            .rounded_full()
-            .bg(rgb(p.button_bg))
-            .border_1()
-            .border_color(rgb(p.border))
-    } else {
-        header.w_full()
-    }
 }
 
 fn selected_result_index(selected: usize, len: usize) -> Option<usize> {
@@ -2305,8 +2856,8 @@ fn conversation_row(
         .flex_row()
         .items_center()
         .gap_2()
-        .px_2()
-        .py_2()
+        .px(if mobile { px(7.) } else { px(9.) })
+        .py(if mobile { px(7.) } else { px(9.) })
         .rounded_lg()
         .border_l_2()
         .border_color(if selected {
@@ -2317,9 +2868,10 @@ fn conversation_row(
         .bg(if selected {
             rgba(p.selected_bg)
         } else {
-            rgb(p.sidebar_bg)
+            rgba(0x00000000)
         })
         .cursor_pointer()
+        .hover(move |style| style.bg(rgba(if selected { p.selected_bg } else { p.hover_bg })))
         .on_click(on_click);
     if mobile {
         row = row.flex_none().w(px(MOBILE_CARD_WIDTH));
@@ -2336,7 +2888,9 @@ fn conversation_row(
             .rounded_full()
             .bg(rgb(p.avatar_bg))
             .text_color(rgb(p.avatar_text))
-            .text_size(px(10.))
+            .font_family(MONO_FONT_FAMILY)
+            .text_size(px(TYPE_LABEL_PX))
+            .line_height(px(14.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(initials(&conversation.title)),
     )
@@ -2359,7 +2913,8 @@ fn conversation_row(
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
+                            .text_size(px(TYPE_CONVERSATION_TITLE_PX))
+                            .line_height(px(16.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                             .child(conversation.title.clone()),
@@ -2367,7 +2922,9 @@ fn conversation_row(
                     .child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_size(px(TYPE_PREVIEW_PX))
+                            .line_height(px(13.))
                             .text_color(rgb(p.subtle))
                             .child(conversation.time.clone()),
                     ),
@@ -2376,7 +2933,8 @@ fn conversation_row(
                 div()
                     .w_full()
                     .truncate()
-                    .text_xs()
+                    .text_size(px(TYPE_PREVIEW_PX))
+                    .line_height(px(13.))
                     .text_color(rgb(p.muted))
                     .child(conversation.preview.clone()),
             ),
@@ -2391,7 +2949,8 @@ fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoEle
         .gap_2()
         .items_center()
         .min_w_0()
-        .text_xs()
+        .text_size(px(TYPE_BYLINE_PX))
+        .line_height(px(15.))
         .text_color(rgb(p.subtle))
         .child(
             div()
@@ -2399,7 +2958,12 @@ fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoEle
                 .text_color(rgb(p.accent))
                 .child(message.sender.clone()),
         )
-        .child(div().text_color(rgb(p.subtle)).child(message.time.clone()));
+        .child(
+            div()
+                .font_family(MONO_FONT_FAMILY)
+                .text_color(rgb(p.subtle))
+                .child(message.time.clone()),
+        );
 
     if message.edited {
         meta = meta.child(div().text_color(rgb(p.subtle)).child("edited"));
@@ -2427,8 +2991,8 @@ fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoEle
     if !message.body.is_empty() {
         content = content.child(
             div()
-                .text_sm()
-                .line_height(px(21.))
+                .text_size(px(TYPE_MESSAGE_PX))
+                .line_height(px(TYPE_MESSAGE_LINE_PX))
                 .child(message.body.clone()),
         );
     }
@@ -2483,10 +3047,10 @@ fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoEle
                     .flex_col()
                     .gap_1()
                     .max_w(relative(0.9))
-                    .px_3()
-                    .py_2()
+                    .px(px(14.))
+                    .py(px(10.))
                     .rounded_2xl()
-                    .bg(rgb(p.outgoing_bg))
+                    .bg(rgba(rgba_with_alpha(p.outgoing_bg, p.outgoing_alpha)))
                     .border_1()
                     .border_color(rgba(p.outgoing_border))
                     .child(meta)
@@ -2769,16 +3333,13 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
+            let prompt = input.state.send.new_chat_prompt();
             let placeholder = if input.show_home {
-                "Search chats..."
+                search_placeholder()
             } else {
-                match input.state.send.new_chat_prompt() {
-                    Some(NewChatPrompt::Recipient) => "Recipient address...",
-                    Some(NewChatPrompt::Body(_)) => "Message...",
-                    None => "Write a message...",
-                }
+                composer_placeholder(prompt.as_ref())
             };
-            (SharedString::from(placeholder), rgb(p.subtle).into())
+            (SharedString::from(placeholder), rgb(p.muted).into())
         } else {
             (SharedString::from(content), rgb(p.text).into())
         };
@@ -3059,7 +3620,7 @@ fn open_view_window(
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(SharedString::from("Bloom GPUI")),
+                    title: Some(SharedString::from("Bloom")),
                     ..Default::default()
                 }),
                 app_id: Some("dev.bloom.gpui".to_string()),
@@ -3070,7 +3631,7 @@ fn open_view_window(
         .expect("failed to open GPUI window");
     window
         .update(cx, |_view, window, _cx| {
-            window.set_window_title("Bloom GPUI");
+            window.set_window_title("Bloom");
             window.set_app_id("dev.bloom.gpui");
         })
         .expect("failed to set GPUI window title");
@@ -3126,6 +3687,249 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rgba_with_alpha_keeps_rgb_and_replaces_alpha() {
+        assert_eq!(rgba_with_alpha(0x313244, 0xf5), 0x313244f5);
+        assert_eq!(rgba_with_alpha(0x12ab34, 0x00), 0x12ab3400);
+        assert_eq!(rgba_with_alpha(0xff000000, 0x80), 0x00000080);
+    }
+
+    #[test]
+    fn polish_palette_tokens_tune_surfaces_without_breaking_high_contrast() {
+        let dark = palette(Theme::Dark);
+        let light = palette(Theme::Light);
+        let high_contrast = palette(Theme::HighContrast);
+        assert!(dark.rail_alpha < 0xff);
+        assert!(light.rail_alpha < 0xff);
+        assert_eq!(high_contrast.rail_alpha, 0xff);
+        assert_eq!(dark.outgoing_alpha, 0xf5);
+        assert_eq!(high_contrast.outgoing_alpha, 0xff);
+        assert_ne!(dark.hover_bg & 0xff, 0);
+        assert_ne!(high_contrast.hover_bg & 0xff, 0);
+        assert_ne!(dark.field_gradient_start & 0xff, 0);
+        assert_ne!(dark.field_gradient_end & 0xff, 0);
+        assert_eq!(
+            high_contrast.field_gradient_start,
+            high_contrast.field_gradient_end
+        );
+        assert_ne!(dark.shadow & 0xff, 0);
+        assert_ne!(dark.focus_ring & 0xff, 0);
+        assert!((dark.background_overlay_top & 0xff) < (dark.background_overlay_bottom & 0xff));
+        assert!((high_contrast.background_overlay_top & 0xff) >= 0xd0);
+        assert!((high_contrast.background_overlay_bottom & 0xff) >= 0xf0);
+    }
+
+    #[test]
+    fn surface_shadow_adds_focus_ring_only_when_focused() {
+        let dark = palette(Theme::Dark);
+        let unfocused = surface_shadow(&dark, false);
+        let focused = surface_shadow(&dark, true);
+        assert_eq!(unfocused.len(), 1);
+        assert_eq!(focused.len(), 2);
+        assert_eq!(unfocused[0].blur_radius, px(35.));
+        assert_eq!(focused[1].spread_radius, px(3.));
+        assert_eq!(focused[1].blur_radius, px(0.));
+    }
+
+    #[test]
+    fn window_title_tracks_home_new_chat_and_active_thread() {
+        assert_eq!(
+            window_title(true, false, Some("Weekend crew")),
+            "Bloom · New chat"
+        );
+        assert_eq!(
+            window_title(false, true, Some("Weekend crew")),
+            "Bloom · New chat"
+        );
+        assert_eq!(window_title(true, true, None), "Bloom · New chat");
+        assert_eq!(
+            window_title(false, false, Some(" Weekend crew ")),
+            "Bloom · Weekend crew"
+        );
+        assert_eq!(window_title(false, false, Some("   ")), "Bloom");
+        assert_eq!(window_title(false, false, None), "Bloom");
+    }
+
+    #[test]
+    fn mobile_section_defaults_expand_only_the_selected_section() {
+        let groups = conversation_with_kind(
+            "weekend@example.invalid",
+            "Weekend crew",
+            "preview",
+            ConversationCategory::Group,
+        );
+        let direct = conversation(
+            "jules@example.invalid",
+            "Jules Lee",
+            "A quiet table by the window",
+        );
+        let conversations = vec![groups.clone(), direct.clone()];
+        assert_eq!(
+            selected_conversation_category(&conversations, Some(&groups.id)),
+            Some(ConversationCategory::Group)
+        );
+        assert_eq!(
+            selected_conversation_category(&conversations, Some(&direct.id)),
+            Some(ConversationCategory::Direct)
+        );
+        assert_eq!(selected_conversation_category(&conversations, None), None);
+        assert!(section_expanded_default(
+            false,
+            ConversationCategory::Group,
+            Some(ConversationCategory::Direct)
+        ));
+        assert!(section_expanded_default(
+            false,
+            ConversationCategory::Direct,
+            None
+        ));
+        assert!(!section_expanded_default(
+            true,
+            ConversationCategory::Group,
+            None
+        ));
+        assert!(section_expanded_default(
+            true,
+            ConversationCategory::Group,
+            Some(ConversationCategory::Group)
+        ));
+        assert!(!section_expanded_default(
+            true,
+            ConversationCategory::Direct,
+            Some(ConversationCategory::Group)
+        ));
+    }
+
+    #[test]
+    fn section_toggle_overrides_layout_default() {
+        let selected = Some(ConversationCategory::Group);
+        assert!(!resolved_section_expanded(
+            None,
+            true,
+            ConversationCategory::Direct,
+            selected
+        ));
+        assert!(resolved_section_expanded(
+            Some(false),
+            true,
+            ConversationCategory::Direct,
+            selected
+        ));
+        assert!(!resolved_section_expanded(
+            Some(true),
+            false,
+            ConversationCategory::Group,
+            selected
+        ));
+        assert!(resolved_section_expanded(
+            None,
+            false,
+            ConversationCategory::Direct,
+            selected
+        ));
+    }
+
+    #[test]
+    fn mobile_layout_helpers_hide_thread_metadata_and_reserve_composer_space() {
+        assert!(show_thread_metadata(false));
+        assert!(!show_thread_metadata(true));
+        assert_eq!(home_copy_top_offset(true), 0.0);
+        assert_eq!(home_copy_top_offset(false), 40.0);
+        let desktop = home_heading_metrics(false);
+        let mobile = home_heading_metrics(true);
+        assert!(desktop.0 > mobile.0);
+        assert!(desktop.1 > mobile.1);
+        let short_status = [("Ready to send".to_string(), 0)];
+        let hint = "Enter sends · Ctrl+R recovers · no daemon draft writes · one send at a time";
+        let mobile_reserve =
+            composer_overlay_reserve(LayoutMode::Mobile, 600.0, &short_status, hint);
+        let desktop_reserve =
+            composer_overlay_reserve(LayoutMode::Desktop, 1200.0, &short_status, hint);
+        assert!(mobile_reserve > 160.0);
+        assert!(desktop_reserve > 140.0);
+        assert!(mobile_reserve > desktop_reserve);
+        let long_status = [
+            (
+                "Sending to this chat is blocked: its identity conflicts with Bloom's records. Nothing was sent."
+                    .to_string(),
+                0,
+            ),
+            (
+                "Failed draft saved; Ctrl+R or Recover restores it in its original context."
+                    .to_string(),
+                0,
+            ),
+        ];
+        let narrow_reserve =
+            composer_overlay_reserve(LayoutMode::Mobile, 360.0, &short_status, hint);
+        let wrapped_mobile =
+            composer_overlay_reserve(LayoutMode::Mobile, 360.0, &long_status, hint);
+        assert!(
+            wrapped_mobile > narrow_reserve,
+            "long wrapped status text must grow the reserved composer space"
+        );
+    }
+
+    #[test]
+    fn home_hides_mobile_selected_section_default() {
+        assert_eq!(
+            section_selection_for_view(true, Some(ConversationCategory::Group)),
+            None
+        );
+        assert_eq!(
+            section_selection_for_view(false, Some(ConversationCategory::Group)),
+            Some(ConversationCategory::Group)
+        );
+        assert!(!section_expanded_default(
+            true,
+            ConversationCategory::Group,
+            section_selection_for_view(true, Some(ConversationCategory::Group))
+        ));
+    }
+
+    #[test]
+    fn preview_copy_and_send_labels_preserve_behavior_wording() {
+        assert_eq!(search_placeholder(), "Search chats or a message…");
+        assert_eq!(
+            composer_placeholder(Some(&NewChatPrompt::Recipient)),
+            "Recipient address…"
+        );
+        assert_eq!(
+            composer_placeholder(Some(&NewChatPrompt::Body("alice@example.invalid".into()))),
+            "Message…"
+        );
+        assert_eq!(composer_placeholder(None), "Write a message…");
+        assert!(empty_search_copy().contains("No conversations found"));
+        assert!(empty_search_copy().contains("Try another name or message"));
+        assert_eq!(send_button_label(None, false), "Send");
+        assert_eq!(
+            send_button_label(Some(&NewChatPrompt::Recipient), false),
+            "Next"
+        );
+        assert_eq!(
+            send_button_label(Some(&NewChatPrompt::Body("a".into())), false),
+            "Send"
+        );
+        assert_eq!(
+            send_button_label(Some(&NewChatPrompt::Recipient), true),
+            "Sending..."
+        );
+    }
+
+    #[test]
+    fn mono_and_typography_tokens_use_explicit_pixel_values() {
+        assert_eq!(MONO_FONT_FAMILY, "monospace");
+        assert_eq!(TYPE_EYEBROW_PX, 11.0);
+        assert_eq!(TYPE_FOLDER_PX, 11.0);
+        assert_eq!(TYPE_LABEL_PX, 10.0);
+        assert_eq!(TYPE_CONVERSATION_TITLE_PX, 12.0);
+        assert_eq!(TYPE_BYLINE_PX, 11.0);
+        assert_eq!(TYPE_MESSAGE_PX, 15.0);
+        assert_eq!(TYPE_MESSAGE_LINE_PX, 23.0);
+        assert_eq!(TYPE_HOME_HEADING_DESKTOP_PX, 43.0);
+        assert_eq!(TYPE_HOME_HEADING_MOBILE_PX, 30.0);
+    }
+
+    #[test]
     fn layout_modes_match_preview_breakpoint() {
         assert_eq!(LayoutMode::for_width(1200.0), LayoutMode::Desktop);
         assert_eq!(LayoutMode::for_width(768.0), LayoutMode::Desktop);
@@ -3158,7 +3962,7 @@ mod tests {
         assert_eq!(light.text, 0x1e1e2e);
         assert_eq!(high_contrast.window_bg, 0x000000);
         assert_eq!(high_contrast.text, 0xffffff);
-        assert_ne!(dark.chat_bg, light.chat_bg);
+        assert_ne!(dark.window_bg, light.window_bg);
         assert_ne!(dark.text, light.text);
         assert_ne!(dark.background_overlay_top, light.background_overlay_top);
         assert_ne!(
@@ -3229,7 +4033,7 @@ mod tests {
         assert!((contrast_ratio(0xffffff, 0x000000) - 21.0).abs() < 0.001);
         for theme in [Theme::Dark, Theme::Light, Theme::HighContrast] {
             let p = palette(theme);
-            for background in [p.window_bg, p.chat_bg, p.sidebar_bg, p.raised_bg] {
+            for background in [p.window_bg, p.sidebar_bg, p.raised_bg] {
                 assert!(
                     contrast_ratio(p.text, background) >= 4.5,
                     "{theme:?} primary text contrast on {background:#08x}"

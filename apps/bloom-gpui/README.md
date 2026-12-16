@@ -12,9 +12,11 @@ member.
 - Reads the conversation list and selected transcript through
   `bloom_client::daemon` and `BloomClient`.
 - Shows the conversation list and virtualized transcript in the preview-style
-  desktop/mobile layout, with a working composer for an existing conversation
-  and a two-step New chat flow that creates or reuses a conversation through
-  `start_conversation`.
+  desktop/mobile layout with one shared background, a translucent desktop rail,
+  stacked mobile section strips, a floating centered composer and a dynamic
+  native `Bloom · ...` window title, plus a working composer for an existing
+  conversation and a two-step New chat flow that creates or reuses a conversation
+  through `start_conversation`.
 - Sends text through the shared `bloom_client::outbox` state machine: one text
   send in flight, attempt-correlated results, stale results ignored, parked
   bodies kept until acknowledgment, and explicit uncertainty never auto-retried.
@@ -64,7 +66,11 @@ Linux builds require X11/Wayland development headers (`libxcb`,
 libraries are required at runtime. The separate CI `gpui` job and the generated
 `gpui-manifest.md` notice bundle now cover this workspace; legal/licensing review
 of the expanded notice bundle and the remaining presented-frame, manual IME,
-selection, accessibility and preview validation remain open.
+selection, accessibility and preview validation remain open. The latest
+synthetic/headless preview-parity polish pass is recorded in
+[docs/gpui-validation.md](../../docs/gpui-validation.md); exact preview folder
+names, artwork, bundled fonts, the custom-background preview source image,
+attachment `+` flow and a default home initial view remain owner decisions.
 
 ## Build and test
 

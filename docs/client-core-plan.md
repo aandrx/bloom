@@ -1,6 +1,6 @@
 # Client core extraction (GPUI step 1)
 
-**Status: step 1 A-C and step 2 D-G have landed; step 3 validation is in progress. Packaging, CI and notice gaps have a verified follow-up; presented-frame, manual IME/selection, accessibility and preview gaps remain, and the GPUI client is not yet supported. A GPUI new-conversation composition/send follow-up landed with synthetic unit and fake-daemon tests (68 GPUI tests). TUI synthetic and actual-PTY gates and the GPUI workspace gates pass on the current tree.** This is step 1 of the windowed-client route in
+**Status: step 1 A-C and step 2 D-G have landed; step 3 validation is in progress. Packaging, CI and notice gaps have a verified follow-up; presented-frame, manual IME/selection, accessibility and preview gaps remain, and the GPUI client is not yet supported. A GPUI new-conversation composition/send follow-up and a scoped preview-parity polish pass landed with synthetic unit and fake-daemon tests (78 GPUI tests: 35 binary, 32 library, 11 synthetic fake-daemon integration). TUI synthetic and actual-PTY gates and the GPUI workspace gates pass on the current tree.** This is step 1 of the windowed-client route in
 [gpui-surface.md](gpui-surface.md). The sections below are written as issues,
 ready to post to the tracker; GitHub access was unavailable from the session
 that wrote them.
@@ -228,9 +228,17 @@ the returned message id before updating selection/list/transcript. Synthetic
 unit and fake-daemon tests cover success, existing-address reuse, empty/refused
 input, `--reject-first-start` explicit retry and deferred recovery, and
 switched-chat non-retargeting. GPUI workspace gates pass with 68 tests (32
-library, 25 binary, 11 fake-daemon integration). This is synthetic/headless
-evidence only; the GPUI client remains unsupported and the step 3 blockers
-above remain open.
+library, 25 binary, 11 fake-daemon integration) at that checkpoint. This is
+synthetic/headless evidence only; the GPUI client remains unsupported and the
+step 3 blockers above remain open. A later preview-parity polish pass added a
+shared background behind a translucent rail, stacked mobile section strips with
+selected-section default expansion, hidden mobile thread metadata, a floating
+composer overlay with gradient/shadow/focus styling and preview copy, explicit
+typography, hover states and a dynamic native window title, covered by focused
+pure tests (78 GPUI tests total: 35 binary, 32 library, 11 fake-daemon
+integration) without changing send/refusal/recovery behavior; six private
+synthetic captures were reviewed against the previews while manual IME,
+selection and interactive validation limits remain.
 
 ## Step 3 (before calling the GPUI client supported)
 
@@ -248,7 +256,7 @@ comparison against `design/previews/gpui-*.png`, and packaging review. See
 - [ ] Accessibility: blocked for platform semantics because GPUI 0.2.2 has no
       accessibility/AT-SPI API and the running app did not appear in the AT-SPI
       registry. App-level High contrast theme cycling, `NO_COLOR` startup and
-      tested WCAG contrast ratios (68 GPUI tests) have been added.
+      tested WCAG contrast ratios (78 GPUI tests total, synthetic only) have been added.
 - [ ] Comparison against `design/previews/gpui-*.png`: performed with synthetic
       captures; follow-ups now match the desktop/mobile thread structure,
       palette, avatars, centered transcript, floating composer, home/landing
@@ -256,8 +264,11 @@ comparison against `design/previews/gpui-*.png`, and packaging review. See
       rail sections with counts, a New chat control with two-step recipient/body
       composition and actual daemon `start_conversation` creation (synthetic
       tests only), and a custom background picker/drop with reset. Exact
-      Friends/Family/Studio folder names and exact artwork remain absent, so
-      parity is not complete.
+      Friends/Family/Studio folder names, exact artwork, bundled fonts, the
+      custom-background preview source image, the attachment `+` flow and a
+      default home initial view remain absent or owner decisions, so parity is
+      not complete. A later polish pass reduced safe visual/structural gaps with
+      synthetic/headless evidence only.
 - [x] Packaging review and follow-up: performed; optional GPUI wrapper
       (`scripts/bloom --gui`), `stage-prefix --with-gui`, optional
       `bloom --doctor` check, README/packaging plan updates, a separate CI

@@ -215,11 +215,64 @@ Rail grouping and synthetic editor coverage were added without inventing data:
   no live engine/account, manual IME/selection, presented-frame, accessibility
   or compositor capture validation was performed for this follow-up.
 
+### Follow-up: preview-parity polish (synthetic only)
+
+A scoped polish pass on `apps/bloom-gpui/src/main.rs` tightened the safely
+fixable visual and structural differences without changing send, refusal,
+recovery, readiness, search, keyboard or focus behavior:
+
+- One shared background layer now renders behind both the desktop rail and the
+  pane, with a translucent rail, landscape-style sky/moon/halo/arc/ridge layers,
+  tuned overlay/border/outgoing alpha tokens, hover states, field/surface
+  gradients and shadows, and explicit pixel typography plus a system
+  `monospace` family for eyebrow, folder, count and status labels. Light, dark
+  and High contrast/`NO_COLOR` palettes and the existing WCAG contrast tests
+  remain intact; High contrast keeps an opaque rail and opaque outgoing surface.
+- The home scene vertically centers the copy with the preview offset, explicit
+  two-line heading, eyebrow, gradient/shadow/focus search field, preview
+  placeholder and empty-result copy, and styled result rows while keeping the
+  honest local-search disclosure on one desktop line, filtering,
+  Up/Down/Enter/Esc navigation and Clear search.
+- Mobile rails now stack each section header above its own horizontal card
+  strip instead of mixing headers and cards in one row, cap the rail with
+  vertical scrolling, and collapse all sections on home. Default mobile
+  expansion follows the selected conversation's section otherwise; thread
+  header metadata is hidden on mobile as in the preview, and all rail controls
+  plus status/safety information remain reachable.
+- The composer is a floating centered overlay with dynamic transcript bottom
+  padding computed from the actual status/hint text and wrapping width so long
+  error/recovery lines cannot cover the last message, plus gradient border,
+  shadow/focus styling, preview placeholders, compact rounded send/recover
+  controls that retain Next/Send/Sending/Recover labels and wrapped
+  status/error/recovery and hint lines. Incoming/outgoing message sizing,
+  byline/time typography and outgoing bubble alpha move toward the preview.
+- Selected rows keep their selected background on hover, focus rings are
+  stronger in dark/light, and dead palette tokens were removed. The native
+  window title is derived dynamically as `Bloom · <thread>` or
+  `Bloom · New chat` for home/new chat through a pure helper; no custom in-app
+  titlebar was added.
+
+Ten focused pure unit tests cover the new color/alpha, shadow, palette token,
+window-title, mobile section-default/toggle, mobile metadata/dynamic
+composer-reserve, copy/send-label and typography helpers. GPUI workspace gates
+pass with 78 tests (35 binary, 32 library, 11 synthetic fake-daemon
+integration), strict Clippy, formatting and build. Six private synthetic
+captures were reviewed after the gate against the previews: desktop thread,
+home, `tide` search, empty search, mobile home and mobile thread (the primary
+captures used a temporary isolated headless Sway session; search states used a
+verified focused niri window because GPUI 0.2.2 panics on virtual-keyboard
+modifier events under headless Sway). No live daemon, engine, account or
+credentials were used; the captures remain uncommitted and are not pixel-diff
+goldens. Manual IME/selection, presented-frame timing and accessibility remain
+unvalidated or blocked as recorded above.
+
 Still absent from the preview comparison: the exact illustrative
 Friends/Family/Studio folder names (the daemon exposes only direct/group kinds),
-the exact preview artwork/illustration and interactive chooser/drop validation.
-The GPUI client remains unsupported and the existing step 3 blockers above stay
-open.
+the exact preview artwork/illustration, bundled Geist/Inter or exact system font
+matching, the custom-background preview source image, the attachment `+` flow,
+any default home initial view, and interactive chooser/drop validation. These
+remain owner decisions rather than guessed behavior. The GPUI client remains
+unsupported and the existing step 3 blockers above stay open.
 
 ## Presented-frame timing
 
