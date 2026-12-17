@@ -433,9 +433,18 @@ confirmed:
   credential was used.
 - Verification: GPUI gate passed with 81 tests (32 library, 38 binary, 11
   synthetic fake-daemon integration), `cargo fmt --check`, strict Clippy and
-  build on Rust 1.100.0. Root workspace tests, Tokyo-timezone TUI tests,
-  formatting, strict Clippy, source guard, dependency-tree and notice checks
-  were rerun under Rust 1.100.0 (see the repository verification record).
+  build on Rust 1.100.0. A full local reproduction of
+  `.github/workflows/check.yml` on pushed branch commit `2abb266` passed:
+  source-guard checks (sources, notices 485/641/52, refresh-bindings,
+  live-recovery preflight 3); root workspace tests (955 passed, 2 ignored),
+  transport boundary, formatting, build, PTY suites (launcher 29, stateful fake
+  daemon 69, input 16, messaging 8, reading 26), staging smoke (21 run, 1
+  opt-in real-binary smoke skipped), Tokyo-timezone TUI tests (484), strict
+  workspace Clippy; GPUI check/format/tests (81)/strict Clippy/build; and
+  engine-sidecar Dart 3.13.4 `pub get`, format (22 files, 0 changed), analyze
+  (no issues), tests (115 passed) and no-engine-artifact check. Hosted CI
+  provisioning steps were approximated from the already-provisioned local
+  environment; no live daemon, engine, account or credentials were used.
 - Remaining limits: this proves AccessKit/AT-SPI tree exposure and named
   application/control/content semantics on the synthetic fixture, not manual
   screen-reader conformance or activation of every assistive action; those

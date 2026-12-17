@@ -249,7 +249,12 @@ real migrated app against the synthetic fake daemon exposed an AT-SPI tree with
 application/frame, navigation controls, conversation list, transcript messages,
 message composer entry/Send button and status. The refreshed notice bundle has
 641 GPUI packages, 349 notice files and 55 GPUI fallbacks (103 combined Rust
-fallbacks). No live daemon/engine/account was used; manual screen-reader
+fallbacks). A full local reproduction of `.github/workflows/check.yml` passed
+on pushed branch commit `2abb266`: source guard, root workspace (955 tests,
+2 ignored), PTY suites (launcher 29/stateful 69/input 16/messaging 8/reading
+26), staging smoke (21 run, 1 skipped), Tokyo TUI (484), GPUI (81), Dart 115,
+and all formatting/strict Clippy/analyze/build checks. No live
+daemon/engine/account was used; manual screen-reader
 interaction, manual IME/selection, presented-frame timing, preview owner
 decisions and legal review remain open.
 
