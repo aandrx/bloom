@@ -23,8 +23,10 @@ production packaging.
 
 ## Toolchain and dependencies
 
-The spike is pinned to `gpui = 0.2.2` and builds with Bloom's pinned Rust 1.97.1
-on this Linux machine. `libc = 0.2.186` is pinned because GPUI's transitive
+The spike is pinned to `gpui = 0.2.2` and is excluded from CI; it now runs under
+Bloom's repository-pinned Rust 1.100.0 toolchain, but its compatibility with
+that newer toolchain is not covered by the migration gate. `libc = 0.2.186` is
+pinned because GPUI 0.2.2's transitive
 `xattr 0.2.3` dependency still references `libc::ENOATTR`, which was removed by
 newer libc releases.
 

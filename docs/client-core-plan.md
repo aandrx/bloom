@@ -1,6 +1,6 @@
 # Client core extraction (GPUI step 1)
 
-**Status: step 1 A-C and step 2 D-G have landed; step 3 validation is in progress. Packaging, CI and notice gaps have a verified follow-up; presented-frame, manual IME/selection, accessibility and preview gaps remain, and the GPUI client is not yet supported. A GPUI new-conversation composition/send follow-up and a scoped preview-parity polish pass landed with synthetic unit and fake-daemon tests (78 GPUI tests: 35 binary, 32 library, 11 synthetic fake-daemon integration). TUI synthetic and actual-PTY gates and the GPUI workspace gates pass on the current tree.** This is step 1 of the windowed-client route in
+**Status: step 1 A-C and step 2 D-G have landed; step 3 validation is in progress. Packaging, CI and notice gaps have a verified follow-up; presented-frame, manual IME/selection and preview gaps remain, and the GPUI client is not yet supported. A GPUI new-conversation composition/send follow-up, a scoped preview-parity polish pass and the GPUI 0.3.0 / Rust 1.100.0 Accessibility migration landed with synthetic unit and fake-daemon tests (81 GPUI tests: 38 binary, 32 library, 11 synthetic fake-daemon integration); the migrated real app exposes a verified isolated AccessKit/AT-SPI tree. TUI synthetic and actual-PTY gates and the GPUI workspace gates pass on the current tree.** This is step 1 of the windowed-client route in
 [gpui-surface.md](gpui-surface.md). The sections below are written as issues,
 ready to post to the tracker; GitHub access was unavailable from the session
 that wrote them.
@@ -240,30 +240,41 @@ integration) without changing send/refusal/recovery behavior; six private
 synthetic captures were reviewed against the previews while manual IME,
 selection and interactive validation limits remain.
 
+The 2026-12-16 migration moved `apps/bloom-gpui` to `gpui = "=0.3.0"` and
+`gpui_platform = "=0.3.0"` on project-pinned Rust 1.100.0, preserving the 78
+existing tests and adding AccessKit semantics (roles/names/states/actions,
+accessible inputs, virtualized transcript list items, and status/recovery
+semantics) plus three helper tests (81 total). An isolated headless run of the
+real migrated app against the synthetic fake daemon exposed an AT-SPI tree with
+application/frame, navigation controls, conversation list, transcript messages,
+message composer entry/Send button and status. The refreshed notice bundle has
+641 GPUI packages, 349 notice files and 55 GPUI fallbacks (103 combined Rust
+fallbacks). No live daemon/engine/account was used; manual screen-reader
+interaction, manual IME/selection, presented-frame timing, preview owner
+decisions and legal review remain open.
+
 ## Step 3 (before calling the GPUI client supported)
 
 Presented-frame timing, manual IME and selection validation, accessibility,
 comparison against `design/previews/gpui-*.png`, and packaging review. See
 [the step 3 validation record](gpui-validation.md) for evidence and blockers.
 
-- [ ] Presented-frame timing: blocked by GPUI 0.2.2 lacking a presented-frame
-      callback or compositor presentation timestamp; only frame pacing and
-      pre-present callbacks exist.
+- [ ] Presented-frame timing: blocked by GPUI 0.2.2 and 0.3.0 lacking a
+      presented-frame callback or compositor presentation timestamp; only frame
+      pacing and pre-present callbacks exist, and 0.3.0's profiler times
+      submission only.
 - [ ] Manual IME and selection validation: not run manually; this session has
       no input method service or input-injection tool. Seven `EditorState`
       selection/marked-text/UTF-16 tests now cover the synthetic logic, but
       platform behaviour remains unverified.
-- [ ] Accessibility: blocked for platform semantics because GPUI 0.2.2 has no
-      accessibility/AT-SPI API and the running app did not appear in the AT-SPI
-      registry. App-level High contrast theme cycling, `NO_COLOR` startup and
-      tested WCAG contrast ratios (78 GPUI tests total, synthetic only) have been added.
-      An isolated GPUI 0.3 probe found AccessKit/AT-SPI APIs and Linux adapters
-      exist, but GPUI 0.3 requires Rust 1.100.0 (`trim_prefix_suffix` and
-      `DropGuard` are unstable on pinned 1.97.1). An owner-approved isolated
-      Rust 1.100.0 probe then built a minimal GPUI 0.3 window and exposed an
-      AccessKit/AT-SPI application/frame/button tree (`bloom-atspi-probe`);
-      Bloom itself still needs the GPUI/toolchain migration and accessible
-      semantics, so the gate remains open.
+- [x] Accessibility: resolved for platform tree semantics by migrating to GPUI
+      0.3.0 / Rust 1.100.0 and adding AccessKit semantics. The real migrated app
+      under an isolated synthetic headless session exposes an AT-SPI tree with
+      application/frame, navigation controls, conversation list, transcript
+      list/message items, message composer entry/Send and status; High contrast/
+      `NO_COLOR` and WCAG contrast tests remain. Manual screen-reader
+      interaction/action conformance remains a validation limit, not a missing
+      toolkit API.
 - [ ] Comparison against `design/previews/gpui-*.png`: performed with synthetic
       captures; follow-ups now match the desktop/mobile thread structure,
       palette, avatars, centered transcript, floating composer, home/landing
@@ -279,7 +290,8 @@ comparison against `design/previews/gpui-*.png`, and packaging review. See
 - [x] Packaging review and follow-up: performed; optional GPUI wrapper
       (`scripts/bloom --gui`), `stage-prefix --with-gui`, optional
       `bloom --doctor` check, README/packaging plan updates, a separate CI
-      `gpui` job and a regenerated 712-package GPUI notice manifest are
+      `gpui` job and a regenerated 641-package GPUI notice manifest (349 notice
+      files, 55 GPUI fallbacks, 103 combined) are
       implemented and verified synthetically. A synthetic staged-prefix smoke
       with all four real built binaries now passes (manifest/modes/digests,
       staged doctor checks, optional `bloom-gpui` warn, required `bloomd`

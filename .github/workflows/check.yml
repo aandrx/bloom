@@ -34,7 +34,7 @@ jobs:
       # Keep in sync with rust-toolchain.toml; bump deliberately after verification.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.0
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - name: Enforce direct transport boundary
@@ -82,7 +82,7 @@ jobs:
       # Keep in sync with rust-toolchain.toml; bump deliberately after verification.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.0
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:

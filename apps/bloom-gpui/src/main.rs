@@ -20,12 +20,13 @@ use bloom_gpui::state::ClientState;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
     actions, div, fill, img, linear_color_stop, linear_gradient, list, point, prelude::*, px,
-    relative, rgb, rgba, size, App, Application, Bounds, BoxShadow, ClickEvent, Context,
-    CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    ExternalPaths, FocusHandle, Focusable, GlobalElementId, Img, InspectorElementId, KeyBinding,
-    LayoutId, ListAlignment, ListState, MouseButton, MouseDownEvent, ObjectFit, PaintQuad,
-    PathPromptOptions, Pixels, Point, Render, ShapedLine, SharedString, Style, TextRun,
-    UTF16Selection, UnderlineStyle, Window, WindowBounds, WindowOptions,
+    relative, rgb, rgba, size, A11ySubtreeBuilder, AccessibleAction, App, Bounds, BoxShadow,
+    ClickEvent, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, ExternalPaths, FocusHandle, Focusable, GlobalElementId, Img,
+    InspectorElementId, KeyBinding, LayoutId, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, ObjectFit, PaintQuad, PathPromptOptions, Pixels, Point, Render, Role,
+    ShapedLine, SharedString, Style, TextRun, Toggled, UTF16Selection, UnderlineStyle, Window,
+    WindowBounds, WindowOptions,
 };
 
 const WINDOW_WIDTH: f32 = 1200.0;
@@ -79,6 +80,112 @@ actions!(
         CancelNewChat,
     ]
 );
+
+struct A11yState<E> {
+    inner: E,
+    disabled: bool,
+    busy: bool,
+}
+
+impl<E> A11yState<E> {
+    fn new(inner: E, disabled: bool, busy: bool) -> Self {
+        Self {
+            inner,
+            disabled,
+            busy,
+        }
+    }
+}
+
+impl<E: Element> Element for A11yState<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.inner.id()
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        self.inner.source_location()
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        self.inner.a11y_role()
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        self.inner.write_a11y_info(node);
+        if self.disabled {
+            node.set_disabled();
+            node.remove_action(AccessibleAction::Click);
+        }
+        if self.busy {
+            node.set_busy();
+        }
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut A11ySubtreeBuilder,
+    ) {
+        self.inner.a11y_synthetic_children(prepaint, builder);
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.inner.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.inner
+            .prepaint(id, inspector_id, bounds, request_layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.paint(
+            id,
+            inspector_id,
+            bounds,
+            request_layout,
+            prepaint,
+            window,
+            cx,
+        );
+    }
+}
+
+fn a11y_click_handler<T: 'static>(
+    cx: &Context<T>,
+    mut handler: impl FnMut(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> impl FnMut(Option<&gpui::accesskit::ActionData>, &mut Window, &mut App) + 'static {
+    let entity = cx.entity().downgrade();
+    move |_, window, cx| {
+        entity.update(cx, |this, cx| handler(this, window, cx)).ok();
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Theme {
@@ -290,6 +397,7 @@ fn surface_shadow(p: &Palette, focused: bool) -> Vec<BoxShadow> {
         offset: point(px(0.), px(12.)),
         blur_radius: px(35.),
         spread_radius: px(0.),
+        inset: false,
     }];
     if focused {
         shadows.push(BoxShadow {
@@ -297,6 +405,7 @@ fn surface_shadow(p: &Palette, focused: bool) -> Vec<BoxShadow> {
             offset: point(px(0.), px(0.)),
             blur_radius: px(0.),
             spread_radius: px(3.),
+            inset: false,
         });
     }
     shadows
@@ -407,6 +516,157 @@ fn composer_hint(prompt: Option<&NewChatPrompt>) -> &'static str {
     } else {
         "Enter sends · Ctrl+R recovers · no daemon draft writes · one send at a time"
     }
+}
+
+fn input_a11y_role(show_home: bool) -> Role {
+    if show_home {
+        Role::SearchInput
+    } else {
+        Role::TextInput
+    }
+}
+
+fn input_a11y_label(show_home: bool, prompt: Option<&NewChatPrompt>) -> &'static str {
+    if show_home {
+        "Search conversations"
+    } else {
+        match prompt {
+            Some(NewChatPrompt::Recipient) => "Recipient address",
+            Some(NewChatPrompt::Body(_)) => "Message",
+            None => "Message",
+        }
+    }
+}
+
+fn input_placeholder(show_home: bool, prompt: Option<&NewChatPrompt>) -> &'static str {
+    if show_home {
+        search_placeholder()
+    } else {
+        composer_placeholder(prompt)
+    }
+}
+
+fn text_field_display_text(content: &str, placeholder: &str) -> SharedString {
+    if content.is_empty() {
+        SharedString::from(placeholder)
+    } else {
+        SharedString::from(content)
+    }
+}
+
+fn status_lines_a11y_label(status_lines: &[(String, u32)]) -> String {
+    status_lines
+        .iter()
+        .map(|(line, _)| line.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn composer_status_role(has_error: bool, uncertain: bool) -> Role {
+    if has_error || uncertain {
+        Role::Alert
+    } else {
+        Role::Status
+    }
+}
+
+fn send_button_description(
+    prompt: Option<&NewChatPrompt>,
+    sending: bool,
+    draft_empty: bool,
+    uncertain: bool,
+) -> String {
+    if sending {
+        "Sending in progress; wait for the current message to finish.".to_string()
+    } else if draft_empty {
+        match prompt {
+            Some(NewChatPrompt::Recipient) => "Enter a recipient address to continue.".to_string(),
+            _ => "Write a message before sending.".to_string(),
+        }
+    } else if uncertain {
+        "This draft is marked uncertain; verify the conversation before sending again.".to_string()
+    } else {
+        match prompt {
+            Some(NewChatPrompt::Recipient) => "Continue to the message step.".to_string(),
+            _ => "Send this message.".to_string(),
+        }
+    }
+}
+
+fn recover_button_description(can_recover_now: bool) -> &'static str {
+    if can_recover_now {
+        "Restore the failed draft in its original context."
+    } else {
+        "Unavailable until the current send finishes and the original conversation is active with an empty draft."
+    }
+}
+
+fn conversation_a11y_label(conversation: &ConversationItem) -> String {
+    let kind = conversation.kind.short_label();
+    let time = conversation.time.trim();
+    if time.is_empty() {
+        format!("{}, {kind}", conversation.title)
+    } else {
+        format!("{}, {kind}, {time}", conversation.title)
+    }
+}
+
+fn conversation_a11y_description(conversation: &ConversationItem) -> String {
+    let preview = conversation.preview.trim();
+    if preview.is_empty() {
+        format!(
+            "{} participant{}",
+            conversation.participant_count,
+            if conversation.participant_count == 1 {
+                ""
+            } else {
+                "s"
+            }
+        )
+    } else {
+        preview.to_string()
+    }
+}
+
+fn section_a11y_label(category: ConversationCategory, mobile: bool, count: usize) -> String {
+    let label = if mobile {
+        category.short_label()
+    } else {
+        category.section_label()
+    };
+    format!(
+        "{label}, {count} conversation{}",
+        if count == 1 { "" } else { "s" }
+    )
+}
+
+fn message_a11y_label(message: &MessageItem) -> String {
+    let mut parts = Vec::new();
+    if !message.sender.trim().is_empty() {
+        parts.push(message.sender.clone());
+    }
+    if !message.time.trim().is_empty() {
+        parts.push(message.time.clone());
+    }
+    if message.edited {
+        parts.push("edited".to_string());
+    }
+    if message.unsent {
+        parts.push("not sent".to_string());
+    }
+    if message.outgoing && !message.delivery.trim().is_empty() {
+        parts.push(message.delivery.clone());
+    }
+    if !message.body.trim().is_empty() {
+        parts.push(message.body.clone());
+    }
+    if !message.attachments.is_empty() {
+        parts.push(format!("Attachment: {}", message.attachments.join(", ")));
+    }
+    if !message.reactions.is_empty() {
+        parts.push(format!("Reactions: {}", message.reactions.join(" ")));
+    }
+    parts.join(". ")
 }
 
 fn wrapped_line_count(text: &str, characters_per_line: f32) -> usize {
@@ -644,6 +904,10 @@ impl BloomGpuiView {
     }
 
     fn toggle_theme(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_theme(cx);
+    }
+
+    fn cycle_theme(&mut self, cx: &mut Context<Self>) {
         self.theme = self.theme.toggled();
         cx.notify();
     }
@@ -724,7 +988,7 @@ impl BloomGpuiView {
         }
         self.show_home = true;
         self.sync_editor();
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -736,7 +1000,7 @@ impl BloomGpuiView {
         self.search_query.clear();
         self.search_selected = 0;
         self.sync_editor();
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -757,8 +1021,12 @@ impl BloomGpuiView {
     }
 
     fn search_clicked(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_search(window, cx);
+    }
+
+    fn activate_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.show_home {
-            self.focus_handle.focus(window);
+            self.focus_handle.focus(window, cx);
             cx.notify();
         } else {
             self.open_home(window, cx);
@@ -767,7 +1035,7 @@ impl BloomGpuiView {
 
     fn begin_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.send.in_new_chat() {
-            self.focus_handle.focus(window);
+            self.focus_handle.focus(window, cx);
             cx.notify();
             return;
         }
@@ -776,7 +1044,7 @@ impl BloomGpuiView {
         self.search_selected = 0;
         self.state.send.begin_new_chat();
         self.sync_editor();
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -790,7 +1058,7 @@ impl BloomGpuiView {
             self.new_chat_from_home = false;
             self.search_selected = 0;
             self.sync_editor();
-            self.focus_handle.focus(window);
+            self.focus_handle.focus(window, cx);
             cx.notify();
         }
     }
@@ -891,6 +1159,10 @@ impl BloomGpuiView {
     }
 
     fn reset_background_clicked(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.reset_background(cx);
+    }
+
+    fn reset_background(&mut self, cx: &mut Context<Self>) {
         self.custom_background = None;
         self.background_status = Some(BackgroundStatus::info("Original background restored."));
         cx.notify();
@@ -938,10 +1210,14 @@ impl BloomGpuiView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_search(window, cx);
+    }
+
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_query.clear();
         self.search_selected = 0;
         self.sync_editor();
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -1065,7 +1341,7 @@ impl BloomGpuiView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         let offset = self.index_for_mouse_position(event.position);
         if event.modifiers.shift {
             self.editor.select_to(offset);
@@ -1117,6 +1393,10 @@ impl Render for BloomGpuiView {
                 .into_any_element()
         };
         let root = div()
+            .id("bloom-root")
+            .accessibility_id("bloom.root")
+            .role(Role::Application)
+            .aria_label("Bloom")
             .relative()
             .flex()
             .size_full()
@@ -1409,10 +1689,19 @@ impl BloomGpuiView {
             "No conversations"
         };
         let rows = if mobile {
-            let mut sections = div().id("conversation-sections").flex().flex_col().w_full();
+            let mut sections = div()
+                .id("conversation-sections")
+                .role(Role::Group)
+                .aria_label("Conversation sections")
+                .flex()
+                .flex_col()
+                .w_full();
             if conversation_count == 0 {
                 sections = sections.child(
                     div()
+                        .id("conversation-empty")
+                        .role(Role::Label)
+                        .aria_label(empty_label)
                         .px_3()
                         .py_2()
                         .text_size(px(12.))
@@ -1431,6 +1720,9 @@ impl BloomGpuiView {
                             this.toggle_section(category, layout, cx);
                         },
                     );
+                    let on_a11y_toggle = a11y_click_handler(cx, move |this, _window, cx| {
+                        this.toggle_section(category, layout, cx);
+                    });
                     sections = sections.child(section_header(
                         category,
                         entries.len(),
@@ -1438,10 +1730,13 @@ impl BloomGpuiView {
                         p,
                         true,
                         on_toggle,
+                        on_a11y_toggle,
                     ));
                     if expanded {
                         let mut strip = div()
                             .id(("conversation-strip", category.index()))
+                            .role(Role::List)
+                            .aria_label(category.short_label())
                             .flex()
                             .flex_row()
                             .items_start()
@@ -1452,6 +1747,9 @@ impl BloomGpuiView {
                         if entries.is_empty() {
                             strip = strip.child(
                                 div()
+                                    .id(("section-empty", category.index() * 2 + 1))
+                                    .role(Role::Label)
+                                    .aria_label("No conversations")
                                     .flex_none()
                                     .py_1()
                                     .text_size(px(12.))
@@ -1471,6 +1769,10 @@ impl BloomGpuiView {
                                     this.select_conversation(id.clone(), cx);
                                 },
                             );
+                            let a11y_id = conversation.id.clone();
+                            let on_a11y_click = a11y_click_handler(cx, move |this, _window, cx| {
+                                this.select_conversation(a11y_id.clone(), cx);
+                            });
                             strip = strip.child(conversation_row(
                                 conversation,
                                 index,
@@ -1478,6 +1780,7 @@ impl BloomGpuiView {
                                 p,
                                 true,
                                 on_click,
+                                on_a11y_click,
                             ));
                         }
                         sections = sections.child(strip);
@@ -1488,6 +1791,8 @@ impl BloomGpuiView {
         } else {
             let mut list = div()
                 .id("conversation-list")
+                .role(Role::List)
+                .aria_label("Conversation list")
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -1499,6 +1804,9 @@ impl BloomGpuiView {
             if conversation_count == 0 {
                 list = list.child(
                     div()
+                        .id("conversation-empty")
+                        .role(Role::Label)
+                        .aria_label(empty_label)
                         .px_3()
                         .py_2()
                         .text_size(px(12.))
@@ -1520,6 +1828,9 @@ impl BloomGpuiView {
                             this.toggle_section(category, layout, cx);
                         },
                     );
+                    let on_a11y_toggle = a11y_click_handler(cx, move |this, _window, cx| {
+                        this.toggle_section(category, layout, cx);
+                    });
                     list = list.child(section_header(
                         category,
                         entries.len(),
@@ -1527,11 +1838,15 @@ impl BloomGpuiView {
                         p,
                         false,
                         on_toggle,
+                        on_a11y_toggle,
                     ));
                     if expanded {
                         if entries.is_empty() {
                             list = list.child(
                                 div()
+                                    .id(("section-empty", category.index() * 2))
+                                    .role(Role::Label)
+                                    .aria_label("No conversations")
                                     .flex_none()
                                     .px_3()
                                     .py_1()
@@ -1552,6 +1867,10 @@ impl BloomGpuiView {
                                     this.select_conversation(id.clone(), cx);
                                 },
                             );
+                            let a11y_id = conversation.id.clone();
+                            let on_a11y_click = a11y_click_handler(cx, move |this, _window, cx| {
+                                this.select_conversation(a11y_id.clone(), cx);
+                            });
                             list = list.child(conversation_row(
                                 conversation,
                                 index,
@@ -1559,6 +1878,7 @@ impl BloomGpuiView {
                                 p,
                                 false,
                                 on_click,
+                                on_a11y_click,
                             ));
                         }
                     }
@@ -1569,6 +1889,10 @@ impl BloomGpuiView {
 
         let theme_toggle = div()
             .id("theme-toggle")
+            .accessibility_id("bloom.theme-toggle")
+            .role(Role::Button)
+            .aria_label(format!("Theme: {}. Switch theme", self.theme.label()))
+            .aria_description("Cycles dark, light, and high contrast themes.")
             .px(px(8.))
             .py(px(5.))
             .rounded_md()
@@ -1582,10 +1906,23 @@ impl BloomGpuiView {
             .cursor_pointer()
             .hover(|style| style.bg(rgba(p.hover_bg)))
             .on_click(toggle)
+            .on_a11y_action(
+                AccessibleAction::Click,
+                a11y_click_handler(cx, |this, _window, cx| this.cycle_theme(cx)),
+            )
             .child(self.theme.label());
 
         let home_control = div()
             .id("home-toggle")
+            .accessibility_id("bloom.home")
+            .role(Role::Button)
+            .aria_label("Home")
+            .aria_description("Show or hide the home and search view.")
+            .aria_toggled(if self.show_home {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
             .px(px(8.))
             .py(px(5.))
             .rounded_md()
@@ -1603,11 +1940,24 @@ impl BloomGpuiView {
             .cursor_pointer()
             .hover(|style| style.bg(rgba(p.hover_bg)))
             .on_click(cx.listener(Self::home_clicked))
+            .on_a11y_action(
+                AccessibleAction::Click,
+                a11y_click_handler(cx, |this, window, cx| this.toggle_home(window, cx)),
+            )
             .child("Home");
 
         let new_chat_active = self.state.send.in_new_chat();
         let new_chat_control = div()
             .id("new-chat")
+            .accessibility_id("bloom.new-chat")
+            .role(Role::Button)
+            .aria_label("New chat")
+            .aria_description("Start a new conversation from a recipient address.")
+            .aria_toggled(if new_chat_active {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -1627,10 +1977,24 @@ impl BloomGpuiView {
             .cursor_pointer()
             .hover(|style| style.bg(rgba(p.hover_bg)))
             .on_click(cx.listener(Self::new_chat_clicked))
+            .on_a11y_action(
+                AccessibleAction::Click,
+                a11y_click_handler(cx, |this, window, cx| this.begin_new_chat(window, cx)),
+            )
             .child("+");
 
         let search_control = div()
             .id("rail-search")
+            .accessibility_id("bloom.search")
+            .role(Role::Button)
+            .aria_label("Search")
+            .aria_description("Open home search. Shortcut Ctrl K.")
+            .aria_keyshortcuts("Ctrl+K")
+            .aria_toggled(if self.show_home {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
             .flex()
             .flex_row()
             .items_center()
@@ -1649,6 +2013,10 @@ impl BloomGpuiView {
             .cursor_pointer()
             .hover(|style| style.bg(rgba(p.hover_bg)))
             .on_click(cx.listener(Self::search_clicked))
+            .on_a11y_action(
+                AccessibleAction::Click,
+                a11y_click_handler(cx, |this, window, cx| this.activate_search(window, cx)),
+            )
             .child(
                 div()
                     .flex()
@@ -1674,6 +2042,12 @@ impl BloomGpuiView {
         };
         let background_control = div()
             .id("background-picker")
+            .accessibility_id("bloom.background")
+            .role(Role::Button)
+            .aria_label(background_label)
+            .aria_description(
+                "Choose a background image. You can also drop one image file onto this window.",
+            )
             .px(px(8.))
             .py(px(5.))
             .rounded_md()
@@ -1691,7 +2065,16 @@ impl BloomGpuiView {
             .cursor_pointer()
             .hover(|style| style.bg(rgba(p.hover_bg)))
             .on_click(cx.listener(Self::background_clicked))
+            .on_a11y_action(
+                AccessibleAction::Click,
+                a11y_click_handler(cx, |this, _window, cx| this.pick_background(cx)),
+            )
             .child(background_label);
+        let background_control = A11yState::new(
+            background_control,
+            self.background_chooser_pending,
+            self.background_chooser_pending,
+        );
         let mut background_controls = div()
             .flex()
             .flex_row()
@@ -1702,6 +2085,10 @@ impl BloomGpuiView {
             background_controls = background_controls.child(
                 div()
                     .id("background-reset")
+                    .accessibility_id("bloom.background-reset")
+                    .role(Role::Button)
+                    .aria_label("Reset background")
+                    .aria_description("Restore the original background.")
                     .px(px(8.))
                     .py(px(5.))
                     .rounded_md()
@@ -1715,13 +2102,31 @@ impl BloomGpuiView {
                     .cursor_pointer()
                     .hover(|style| style.bg(rgba(p.hover_bg)))
                     .on_click(cx.listener(Self::reset_background_clicked))
+                    .on_a11y_action(
+                        AccessibleAction::Click,
+                        a11y_click_handler(cx, |this, _window, cx| this.reset_background(cx)),
+                    )
                     .child("Reset"),
             );
         }
-        let mut background_section = div().flex().flex_col().gap_1().child(background_controls);
+        let mut background_section = div()
+            .id("background-section")
+            .role(Role::Group)
+            .aria_label("Background")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(background_controls);
         if let Some(status) = &self.background_status {
             background_section = background_section.child(
                 div()
+                    .id("background-status")
+                    .role(if status.is_error {
+                        Role::Alert
+                    } else {
+                        Role::Status
+                    })
+                    .aria_label(status.message.clone())
                     .font_family(MONO_FONT_FAMILY)
                     .text_size(px(10.))
                     .line_height(px(14.))
@@ -1733,6 +2138,9 @@ impl BloomGpuiView {
 
         let mut rail = div()
             .id("rail")
+            .accessibility_id("bloom.rail")
+            .role(Role::Navigation)
+            .aria_label("Conversation sidebar")
             .flex()
             .flex_col()
             .flex_none()
@@ -1762,6 +2170,10 @@ impl BloomGpuiView {
                                 .min_w_0()
                                 .child(
                                     div()
+                                        .id("brand")
+                                        .role(Role::Heading)
+                                        .aria_level(1)
+                                        .aria_label("Bloom")
                                         .text_size(px(13.))
                                         .line_height(px(16.))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1769,6 +2181,9 @@ impl BloomGpuiView {
                                 )
                                 .child(
                                     div()
+                                        .id("rail-status")
+                                        .role(Role::Status)
+                                        .aria_label(status_line.clone())
                                         .font_family(MONO_FONT_FAMILY)
                                         .text_size(px(10.))
                                         .line_height(px(14.))
@@ -1793,6 +2208,9 @@ impl BloomGpuiView {
                 .child(div().px(px(12.)).pb_2().child(background_section))
                 .child(
                     div()
+                        .id("chats-heading")
+                        .role(Role::Label)
+                        .aria_label("Your chats")
                         .px(px(18.))
                         .pb(px(4.))
                         .font_family(MONO_FONT_FAMILY)
@@ -1825,6 +2243,10 @@ impl BloomGpuiView {
                                 .px(px(6.))
                                 .child(
                                     div()
+                                        .id("brand")
+                                        .role(Role::Heading)
+                                        .aria_level(1)
+                                        .aria_label("Bloom")
                                         .text_size(px(13.))
                                         .line_height(px(16.))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1844,6 +2266,9 @@ impl BloomGpuiView {
                         )
                         .child(
                             div()
+                                .id("rail-status")
+                                .role(Role::Status)
+                                .aria_label(status_line.clone())
                                 .px(px(6.))
                                 .font_family(MONO_FONT_FAMILY)
                                 .text_size(px(10.))
@@ -1857,6 +2282,9 @@ impl BloomGpuiView {
                 )
                 .child(
                     div()
+                        .id("chats-heading")
+                        .role(Role::Label)
+                        .aria_label("Your chats")
                         .px(px(20.))
                         .pb_1()
                         .font_family(MONO_FONT_FAMILY)
@@ -1870,6 +2298,9 @@ impl BloomGpuiView {
         if !mobile {
             rail = rail.child(
                 div()
+                    .id("rail-footer")
+                    .role(Role::Label)
+                    .aria_label("Explicit socket. Send gated by readiness.")
                     .px(px(16.))
                     .py(px(12.))
                     .border_t_1()
@@ -1941,15 +2372,22 @@ impl BloomGpuiView {
 
         let mut header_text = div().flex().flex_col().gap_0p5().min_w_0().flex_1().child(
             div()
+                .id("thread-title")
+                .role(Role::Heading)
+                .aria_level(1)
+                .aria_label(title.clone())
                 .text_size(px(14.))
                 .line_height(px(18.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .truncate()
-                .child(title),
+                .child(title.clone()),
         );
         if let Some(error) = &self.state.model.error {
             header_text = header_text.child(
                 div()
+                    .id("thread-error")
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
                     .text_size(px(11.))
                     .line_height(px(15.))
                     .text_color(rgb(p.error))
@@ -1969,6 +2407,9 @@ impl BloomGpuiView {
         if show_thread_metadata(mobile) {
             header_row = header_row.child(
                 div()
+                    .id("thread-meta")
+                    .role(Role::Label)
+                    .aria_label(format!("{participant_label} · {message_label}"))
                     .flex_none()
                     .font_family(MONO_FONT_FAMILY)
                     .text_size(px(11.))
@@ -1978,6 +2419,9 @@ impl BloomGpuiView {
             );
         }
         let header = div()
+            .id("thread-header")
+            .role(Role::Region)
+            .aria_label("Conversation header")
             .flex()
             .flex_none()
             .justify_center()
@@ -1998,6 +2442,9 @@ impl BloomGpuiView {
                 "Select a conversation to read its transcript."
             };
             div()
+                .id("transcript-empty")
+                .role(Role::Status)
+                .aria_label(message)
                 .flex()
                 .flex_1()
                 .min_h_0()
@@ -2015,7 +2462,7 @@ impl BloomGpuiView {
             let item_palette = *p;
             let transcript_list = list(self.list_state.clone(), move |index, _window, app| {
                 let message = entity.read(app).state.model.transcript[index].clone();
-                message_row(&message, index, &item_palette).into_any_element()
+                message_row(&message, index, message_count, &item_palette).into_any_element()
             })
             .size_full();
             div()
@@ -2028,6 +2475,9 @@ impl BloomGpuiView {
                 .pb(composer_reserve)
                 .child(
                     div()
+                        .id("transcript-list")
+                        .role(Role::List)
+                        .aria_label(format!("Transcript, {message_label}"))
                         .w_full()
                         .max_w(px(THREAD_MAX_WIDTH))
                         .h_full()
@@ -2037,6 +2487,9 @@ impl BloomGpuiView {
         };
 
         div()
+            .id("thread-pane")
+            .role(Role::Main)
+            .aria_label(format!("Conversation: {title}"))
             .relative()
             .overflow_hidden()
             .flex()
@@ -2077,8 +2530,21 @@ impl BloomGpuiView {
         let horizontal_pad = if mobile { px(16.) } else { px(30.) };
         let vertical_pad = if mobile { px(12.) } else { px(30.) };
 
+        let search_display_text =
+            text_field_display_text(&self.editor.content, search_placeholder());
+        let search_empty = self.editor.content.is_empty();
         let search_field = div()
             .id("home-search")
+            .accessibility_id("bloom.home-search")
+            .role(input_a11y_role(true))
+            .aria_label(input_a11y_label(true, None))
+            .aria_description(
+                "Search loaded conversation titles and previews. Enter opens the selected result; Escape clears the query.",
+            )
+            .aria_value(self.editor.content.clone())
+            .aria_placeholder(input_placeholder(true, None))
+            .aria_keyshortcuts("Ctrl+K")
+            .tab_stop(true)
             .flex()
             .flex_row()
             .items_center()
@@ -2090,6 +2556,13 @@ impl BloomGpuiView {
             .bg(rgb(p.composer_bg))
             .key_context("Search")
             .track_focus(&self.focus_handle)
+            .on_a11y_action(
+                AccessibleAction::Focus,
+                a11y_click_handler(cx, |this, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
+                }),
+            )
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::search_submit))
             .on_action(cx.listener(Self::search_escape))
@@ -2113,7 +2586,12 @@ impl BloomGpuiView {
                     .h(px(24.))
                     .text_size(px(14.))
                     .line_height(px(22.))
-                    .child(TextElement { input: cx.entity() }),
+                    .child(TextElement {
+                        input: cx.entity(),
+                        field: TextField::Search,
+                        display_text: search_display_text,
+                        empty: search_empty,
+                    }),
             )
             .child(
                 div()
@@ -2141,7 +2619,14 @@ impl BloomGpuiView {
 
         let mut results_area = div().w_full();
         if has_query {
+            let results_label = format!(
+                "Search results, {match_count} match{}",
+                if match_count == 1 { "" } else { "es" }
+            );
             let container = div()
+                .id("search-results")
+                .role(Role::List)
+                .aria_label(results_label)
                 .w_full()
                 .mt_2()
                 .p(px(5.))
@@ -2160,6 +2645,9 @@ impl BloomGpuiView {
                         .p_3()
                         .child(
                             div()
+                                .id("search-empty")
+                                .role(Role::Status)
+                                .aria_label(empty_search_copy())
                                 .text_size(px(12.))
                                 .line_height(px(17.))
                                 .text_color(rgb(p.subtle))
@@ -2168,6 +2656,10 @@ impl BloomGpuiView {
                         .child(
                             div()
                                 .id("clear-search")
+                                .accessibility_id("bloom.clear-search")
+                                .role(Role::Button)
+                                .aria_label("Clear search")
+                                .aria_description("Clear the current search query.")
                                 .mt_1()
                                 .px(px(6.))
                                 .py(px(3.))
@@ -2178,6 +2670,12 @@ impl BloomGpuiView {
                                 .cursor_pointer()
                                 .hover(|style| style.bg(rgba(p.hover_bg)))
                                 .on_click(clear_click)
+                                .on_a11y_action(
+                                    AccessibleAction::Click,
+                                    a11y_click_handler(cx, |this, window, cx| {
+                                        this.clear_search(window, cx);
+                                    }),
+                                )
                                 .child("Clear search"),
                         ),
                 );
@@ -2185,6 +2683,7 @@ impl BloomGpuiView {
                 let mut list = container.flex().flex_col().gap_1();
                 for (index, (id, title, subtitle)) in matches.into_iter().enumerate() {
                     let selected = index == selected_index;
+                    let a11y_element_id = format!("bloom.search-result.{}", id.value());
                     let click_id = id.clone();
                     let on_click = cx.listener(
                         move |this: &mut Self,
@@ -2194,9 +2693,19 @@ impl BloomGpuiView {
                             this.select_conversation(click_id.clone(), cx);
                         },
                     );
+                    let a11y_id = id.clone();
+                    let on_a11y_click = a11y_click_handler(cx, move |this, _window, cx| {
+                        this.select_conversation(a11y_id.clone(), cx);
+                    });
                     list = list.child(
                         div()
                             .id(("search-result", index))
+                            .accessibility_id(a11y_element_id)
+                            .role(Role::ListItem)
+                            .aria_label(format!("{title}, {subtitle}"))
+                            .aria_selected(selected)
+                            .aria_position_in_set(index + 1)
+                            .aria_size_of_set(match_count)
                             .flex()
                             .flex_col()
                             .gap_0p5()
@@ -2220,6 +2729,7 @@ impl BloomGpuiView {
                                 style.bg(rgba(if selected { p.selected_bg } else { p.hover_bg }))
                             })
                             .on_click(on_click)
+                            .on_a11y_action(AccessibleAction::Click, on_a11y_click)
                             .child(
                                 div()
                                     .w_full()
@@ -2263,6 +2773,9 @@ impl BloomGpuiView {
             .gap_2()
             .child(
                 div()
+                    .id("home-eyebrow")
+                    .role(Role::Label)
+                    .aria_label("A QUIETER PLACE TO CATCH UP")
                     .font_family(MONO_FONT_FAMILY)
                     .text_size(px(TYPE_EYEBROW_PX))
                     .line_height(px(15.))
@@ -2272,6 +2785,10 @@ impl BloomGpuiView {
             )
             .child(
                 div()
+                    .id("home-heading")
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .aria_label("Where would you like to pick up?")
                     .flex()
                     .flex_col()
                     .text_size(px(heading_size))
@@ -2283,6 +2800,9 @@ impl BloomGpuiView {
             )
             .child(
                 div()
+                    .id("home-subtitle")
+                    .role(Role::Label)
+                    .aria_label("Search across your conversations.")
                     .text_size(px(15.))
                     .line_height(px(22.))
                     .text_color(rgb(p.subtle))
@@ -2290,6 +2810,9 @@ impl BloomGpuiView {
             )
             .child(
                 div()
+                    .id("home-search-scope")
+                    .role(Role::Label)
+                    .aria_label("Search is local to loaded titles and previews. New chat starts from a recipient address.")
                     .text_size(px(11.))
                     .line_height(px(16.))
                     .text_color(rgb(p.muted))
@@ -2299,6 +2822,9 @@ impl BloomGpuiView {
             .child(results_area)
             .child(
                 div()
+                    .id("home-hint")
+                    .role(Role::Label)
+                    .aria_label(hint.clone())
                     .font_family(MONO_FONT_FAMILY)
                     .text_size(px(11.))
                     .line_height(px(15.))
@@ -2307,6 +2833,9 @@ impl BloomGpuiView {
             );
 
         div()
+            .id("home-pane")
+            .role(Role::Main)
+            .aria_label("Home and search")
             .relative()
             .overflow_hidden()
             .flex()
@@ -2383,6 +2912,10 @@ impl BloomGpuiView {
                     .flex_1()
                     .child(
                         div()
+                            .id("new-chat-title")
+                            .role(Role::Heading)
+                            .aria_level(1)
+                            .aria_label("New conversation")
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -2390,6 +2923,9 @@ impl BloomGpuiView {
                     )
                     .child(
                         div()
+                            .id("new-chat-step")
+                            .role(Role::Label)
+                            .aria_label(step)
                             .font_family(MONO_FONT_FAMILY)
                             .text_size(px(11.))
                             .line_height(px(15.))
@@ -2401,6 +2937,10 @@ impl BloomGpuiView {
             .child(
                 div()
                     .id("cancel-new-chat")
+                    .accessibility_id("bloom.cancel-new-chat")
+                    .role(Role::Button)
+                    .aria_label("Cancel new conversation")
+                    .aria_description("Cancel the new conversation and discard its scratch drafts.")
                     .flex_none()
                     .px(px(8.))
                     .py(px(5.))
@@ -2415,6 +2955,12 @@ impl BloomGpuiView {
                     .cursor_pointer()
                     .hover(|style| style.bg(rgba(p.hover_bg)))
                     .on_click(cancel_click)
+                    .on_a11y_action(
+                        AccessibleAction::Click,
+                        a11y_click_handler(cx, |this, window, cx| {
+                            this.cancel_new_chat(window, cx);
+                        }),
+                    )
                     .child("Cancel"),
             );
         let body = div()
@@ -2435,6 +2981,9 @@ impl BloomGpuiView {
                     .max_w(px(THREAD_MAX_WIDTH))
                     .child(
                         div()
+                            .id("new-chat-body-step")
+                            .role(Role::Label)
+                            .aria_label(step)
                             .font_family(MONO_FONT_FAMILY)
                             .text_size(px(TYPE_EYEBROW_PX))
                             .line_height(px(15.))
@@ -2444,6 +2993,10 @@ impl BloomGpuiView {
                     )
                     .child(
                         div()
+                            .id("new-chat-heading")
+                            .role(Role::Heading)
+                            .aria_level(2)
+                            .aria_label("Who are you writing to?")
                             .text_size(px(if mobile { 24. } else { 32. }))
                             .line_height(px(if mobile { 28. } else { 38. }))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -2451,6 +3004,9 @@ impl BloomGpuiView {
                     )
                     .child(
                         div()
+                            .id("new-chat-copy")
+                            .role(Role::Label)
+                            .aria_label(copy.clone())
                             .text_size(px(15.))
                             .line_height(px(22.))
                             .text_color(rgb(p.subtle))
@@ -2458,6 +3014,9 @@ impl BloomGpuiView {
                     ),
             );
         div()
+            .id("new-chat-pane")
+            .role(Role::Main)
+            .aria_label("New conversation")
             .relative()
             .overflow_hidden()
             .flex()
@@ -2480,11 +3039,17 @@ impl BloomGpuiView {
     ) -> impl IntoElement {
         let send = &self.state.send;
         let status_lines = composer_status_lines(send, p);
+        let status_a11y = status_lines_a11y_label(&status_lines);
+        let status_role =
+            composer_status_role(send.error().is_some(), send.active_draft_uncertain());
         let prompt = send.new_chat_prompt();
         let draft_empty = send.active_draft().trim().is_empty();
         let sending = send.pending_send_attempt().is_some();
         let send_enabled = !draft_empty && !sending;
+        let send_uncertain = send.active_draft_uncertain();
         let send_label = send_button_label(prompt.as_ref(), sending);
+        let send_description =
+            send_button_description(prompt.as_ref(), sending, draft_empty, send_uncertain);
         let send_icon = if sending {
             ""
         } else if matches!(prompt, Some(NewChatPrompt::Recipient)) {
@@ -2495,8 +3060,20 @@ impl BloomGpuiView {
         let send_click = cx.listener(Self::submit_clicked);
         let recover_click = cx.listener(Self::recover_clicked);
         let focused = self.focus_handle.is_focused(window);
+        let composer_placeholder_text = input_placeholder(false, prompt.as_ref());
+        let composer_display_text =
+            text_field_display_text(&self.editor.content, composer_placeholder_text);
+        let composer_empty = self.editor.content.is_empty();
+        let can_recover_now = send.can_recover_deferred_now();
 
-        let mut status = div().flex().flex_col().gap_0p5().w_full();
+        let mut status = div()
+            .id("composer-status")
+            .role(status_role)
+            .aria_label(status_a11y)
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .w_full();
         for (line, color) in status_lines {
             status = status.child(
                 div()
@@ -2509,6 +3086,10 @@ impl BloomGpuiView {
         }
 
         let mut composer = div()
+            .id("composer")
+            .accessibility_id("bloom.composer")
+            .role(Role::Group)
+            .aria_label("Message composer")
             .flex()
             .flex_row()
             .items_end()
@@ -2518,7 +3099,6 @@ impl BloomGpuiView {
             .rounded_2xl()
             .bg(rgb(p.composer_bg))
             .key_context("Composer")
-            .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::submit_action))
             .on_action(cx.listener(Self::cancel_new_chat_action))
@@ -2539,6 +3119,9 @@ impl BloomGpuiView {
             };
             composer = composer.child(
                 div()
+                    .id("composer-recipient")
+                    .role(Role::Label)
+                    .aria_label(label.clone())
                     .flex_none()
                     .max_w(px(if layout.is_mobile() { 96. } else { 180. }))
                     .truncate()
@@ -2551,41 +3134,74 @@ impl BloomGpuiView {
         }
         composer = composer.child(
             div()
+                .id("composer-input")
+                .accessibility_id("bloom.composer-input")
+                .role(input_a11y_role(false))
+                .aria_label(input_a11y_label(false, prompt.as_ref()))
+                .aria_description(composer_hint(prompt.as_ref()))
+                .aria_value(self.editor.content.clone())
+                .aria_placeholder(composer_placeholder_text)
+                .tab_stop(true)
+                .track_focus(&self.focus_handle)
+                .on_a11y_action(
+                    AccessibleAction::Focus,
+                    a11y_click_handler(cx, |this, window, cx| {
+                        this.focus_handle.focus(window, cx);
+                        cx.notify();
+                    }),
+                )
                 .flex_1()
                 .min_w_0()
                 .h(px(24.))
                 .text_size(px(TYPE_MESSAGE_PX))
                 .line_height(px(22.))
-                .child(TextElement { input: cx.entity() }),
+                .child(TextElement {
+                    input: cx.entity(),
+                    field: TextField::Composer,
+                    display_text: composer_display_text,
+                    empty: composer_empty,
+                }),
         );
 
         if send.deferred_front().is_some() {
-            composer = composer.child(
-                div()
-                    .id("recover-button")
-                    .flex_none()
-                    .px(px(10.))
-                    .py(px(5.))
-                    .rounded_full()
-                    .bg(rgb(p.button_bg))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .text_size(px(11.))
-                    .line_height(px(14.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(if send.can_recover_deferred_now() {
-                        p.accent
-                    } else {
-                        p.muted
-                    }))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgba(p.hover_bg)))
-                    .on_click(recover_click)
-                    .child("Recover draft"),
-            );
+            let recover_button = div()
+                .id("recover-button")
+                .accessibility_id("bloom.recover-draft")
+                .role(Role::Button)
+                .aria_label("Recover draft")
+                .aria_description(recover_button_description(can_recover_now))
+                .flex_none()
+                .px(px(10.))
+                .py(px(5.))
+                .rounded_full()
+                .bg(rgb(p.button_bg))
+                .border_1()
+                .border_color(rgb(p.border))
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgb(if can_recover_now { p.accent } else { p.muted }))
+                .cursor_pointer()
+                .hover(|style| style.bg(rgba(p.hover_bg)))
+                .on_click(recover_click)
+                .on_a11y_action(
+                    AccessibleAction::Click,
+                    a11y_click_handler(cx, move |this, _window, cx| {
+                        if can_recover_now {
+                            this.recover_current(cx);
+                        }
+                    }),
+                )
+                .child("Recover draft");
+            composer = composer.child(A11yState::new(recover_button, !can_recover_now, false));
         }
         let mut send_button = div()
             .id("send-button")
+            .accessibility_id("bloom.send")
+            .role(Role::Button)
+            .aria_label(send_label)
+            .aria_description(send_description)
+            .aria_keyshortcuts("Enter")
             .flex()
             .flex_row()
             .items_center()
@@ -2603,7 +3219,15 @@ impl BloomGpuiView {
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(rgb(if send_enabled { p.accent_text } else { p.muted }))
             .cursor_pointer()
-            .on_click(send_click);
+            .on_click(send_click)
+            .on_a11y_action(
+                AccessibleAction::Click,
+                a11y_click_handler(cx, move |this, _window, cx| {
+                    if send_enabled {
+                        this.submit_current(cx);
+                    }
+                }),
+            );
         if !send_icon.is_empty() {
             send_button = send_button.child(
                 div()
@@ -2613,7 +3237,7 @@ impl BloomGpuiView {
             );
         }
         send_button = send_button.child(div().child(send_label));
-        composer = composer.child(send_button);
+        composer = composer.child(A11yState::new(send_button, !send_enabled, sending));
 
         let composer_surface = div()
             .w_full()
@@ -2640,6 +3264,9 @@ impl BloomGpuiView {
             .child(status)
             .child(
                 div()
+                    .id("composer-hint")
+                    .role(Role::Label)
+                    .aria_label(hint)
                     .font_family(MONO_FONT_FAMILY)
                     .text_size(px(10.))
                     .line_height(px(14.))
@@ -2729,6 +3356,7 @@ fn section_header(
     p: &Palette,
     mobile: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_a11y_click: impl FnMut(Option<&gpui::accesskit::ActionData>, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = if mobile {
         category.short_label().to_uppercase()
@@ -2754,6 +3382,11 @@ fn section_header(
         .child(count.to_string());
     div()
         .id(("section-toggle", category.index() * 2 + usize::from(mobile)))
+        .accessibility_id(format!("bloom.section.{}", category.index()))
+        .role(Role::Button)
+        .aria_label(section_a11y_label(category, mobile, count))
+        .aria_expanded(expanded)
+        .aria_description(format!("{label} section"))
         .flex()
         .flex_row()
         .items_center()
@@ -2766,6 +3399,7 @@ fn section_header(
         .cursor_pointer()
         .hover(|style| style.bg(rgba(p.hover_bg)))
         .on_click(on_click)
+        .on_a11y_action(AccessibleAction::Click, on_a11y_click)
         .child(
             div()
                 .min_w_0()
@@ -2849,9 +3483,15 @@ fn conversation_row(
     p: &Palette,
     mobile: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_a11y_click: impl FnMut(Option<&gpui::accesskit::ActionData>, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let mut row = div()
         .id(("conversation", index))
+        .accessibility_id(format!("bloom.conversation.{}", conversation.id.value()))
+        .role(Role::ListItem)
+        .aria_label(conversation_a11y_label(conversation))
+        .aria_description(conversation_a11y_description(conversation))
+        .aria_selected(selected)
         .flex()
         .flex_row()
         .items_center()
@@ -2872,7 +3512,8 @@ fn conversation_row(
         })
         .cursor_pointer()
         .hover(move |style| style.bg(rgba(if selected { p.selected_bg } else { p.hover_bg })))
-        .on_click(on_click);
+        .on_click(on_click)
+        .on_a11y_action(AccessibleAction::Click, on_a11y_click);
     if mobile {
         row = row.flex_none().w(px(MOBILE_CARD_WIDTH));
     } else {
@@ -2941,7 +3582,8 @@ fn conversation_row(
     )
 }
 
-fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoElement {
+fn message_row(message: &MessageItem, index: usize, total: usize, p: &Palette) -> impl IntoElement {
+    let a11y_label = message_a11y_label(message);
     let mut meta = div()
         .flex()
         .flex_row()
@@ -3036,6 +3678,11 @@ fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoEle
     if message.outgoing {
         div()
             .id(("message", index))
+            .accessibility_id(format!("bloom.message.{}", message.id.value()))
+            .role(Role::ListItem)
+            .aria_label(a11y_label)
+            .aria_position_in_set(index + 1)
+            .aria_size_of_set(total)
             .flex()
             .flex_row()
             .justify_end()
@@ -3059,6 +3706,11 @@ fn message_row(message: &MessageItem, index: usize, p: &Palette) -> impl IntoEle
     } else {
         div()
             .id(("message", index))
+            .accessibility_id(format!("bloom.message.{}", message.id.value()))
+            .role(Role::ListItem)
+            .aria_label(a11y_label)
+            .aria_position_in_set(index + 1)
+            .aria_size_of_set(total)
             .flex()
             .flex_col()
             .items_start()
@@ -3272,8 +3924,26 @@ fn offset_to_utf16(text: &str, offset: usize) -> usize {
     utf16_offset
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextField {
+    Search,
+    Composer,
+}
+
+impl TextField {
+    fn element_id(self) -> ElementId {
+        match self {
+            TextField::Search => ElementId::Name("home-search-text".into()),
+            TextField::Composer => ElementId::Name("composer-input-text".into()),
+        }
+    }
+}
+
 struct TextElement {
     input: Entity<BloomGpuiView>,
+    field: TextField,
+    display_text: SharedString,
+    empty: bool,
 }
 
 struct PrepaintState {
@@ -3282,24 +3952,30 @@ struct PrepaintState {
     selection: Option<PaintQuad>,
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
 
     fn id(&self) -> Option<ElementId> {
-        None
+        Some(self.field.element_id())
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
         None
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        if self.empty {
+            None
+        } else {
+            Some(Role::Label)
+        }
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        if !self.empty {
+            node.set_value(self.display_text.to_string());
+        }
     }
 
     fn request_layout(
@@ -3441,8 +4117,15 @@ impl Element for TextElement {
             window.paint_quad(selection);
         }
         let line = prepaint.line.take().unwrap();
-        line.paint(bounds.origin, window.line_height(), window, cx)
-            .unwrap();
+        line.paint(
+            bounds.origin,
+            window.line_height(),
+            gpui::TextAlign::Left,
+            None,
+            window,
+            cx,
+        )
+        .unwrap();
 
         if focus_handle.is_focused(window) {
             if let Some(cursor) = prepaint.cursor.take() {
@@ -3612,42 +4295,45 @@ fn open_view_window(
     cx: &mut App,
     commands: UnboundedSender<BridgeCommand>,
     theme: Theme,
-) -> gpui::WindowHandle<BloomGpuiView> {
+) -> gpui::Task<gpui::Result<gpui::WindowHandle<BloomGpuiView>>> {
     let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
-    let window = cx
-        .open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(SharedString::from("Bloom")),
-                    ..Default::default()
-                }),
-                app_id: Some("dev.bloom.gpui".to_string()),
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some(SharedString::from("Bloom")),
                 ..Default::default()
-            },
-            move |_, cx| cx.new(|cx| BloomGpuiView::new(commands, theme, cx)),
-        )
-        .expect("failed to open GPUI window");
-    window
-        .update(cx, |_view, window, _cx| {
-            window.set_window_title("Bloom");
-            window.set_app_id("dev.bloom.gpui");
-        })
-        .expect("failed to set GPUI window title");
-    window
+            }),
+            app_id: Some("dev.bloom.gpui".to_string()),
+            ..Default::default()
+        },
+        move |_, cx| cx.new(|cx| BloomGpuiView::new(commands, theme, cx)),
+    )
 }
 
 fn run_window(socket: PathBuf) {
     let bridge = Bridge::spawn(socket);
     let commands = bridge.command_sender();
     let theme = startup_theme(std::env::var_os("NO_COLOR"));
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         bind_keys(cx);
-        let window = open_view_window(cx, commands, theme);
+        let opening = open_view_window(cx, commands, theme);
         let mut bridge = bridge;
-        window
-            .update(cx, |_view, _window, cx| {
+        cx.spawn(async move |cx| -> gpui::Result<()> {
+            let window = match opening.await {
+                Ok(window) => window,
+                Err(error) => {
+                    eprintln!("bloom-gpui: could not open window: {error}");
+                    cx.update(|cx| cx.quit());
+                    return Ok(());
+                }
+            };
+            window.update(cx, |_view, window, _cx| {
+                window.set_window_title("Bloom");
+                window.set_app_id("dev.bloom.gpui");
+            })?;
+            window.update(cx, |_view, _window, cx| {
                 cx.spawn(async move |this, cx| {
                     while let Some(update) = bridge.next_update().await {
                         let result = this.update(cx, |view, cx| {
@@ -3661,9 +4347,11 @@ fn run_window(socket: PathBuf) {
                     }
                 })
                 .detach();
-            })
-            .expect("failed to start GPUI update bridge");
-        cx.activate(true);
+            })?;
+            cx.update(|cx| cx.activate(true));
+            Ok(())
+        })
+        .detach_and_log_err(cx);
     });
 }
 
@@ -4574,5 +5262,159 @@ mod tests {
         state.delete();
         assert_eq!(state.content, "a");
         assert_eq!(state.selected_range, 1..1);
+    }
+
+    #[test]
+    fn accessible_input_helpers_expose_role_name_value_and_placeholder() {
+        assert_eq!(input_a11y_role(true), Role::SearchInput);
+        assert_eq!(input_a11y_role(false), Role::TextInput);
+        assert_eq!(
+            input_a11y_label(true, Some(&NewChatPrompt::Recipient)),
+            "Search conversations"
+        );
+        assert_eq!(input_a11y_label(false, None), "Message");
+        assert_eq!(
+            input_a11y_label(false, Some(&NewChatPrompt::Recipient)),
+            "Recipient address"
+        );
+        assert_eq!(
+            input_a11y_label(
+                false,
+                Some(&NewChatPrompt::Body("a@example.invalid".into()))
+            ),
+            "Message"
+        );
+        assert_eq!(input_placeholder(true, None), search_placeholder());
+        assert_eq!(
+            input_placeholder(false, Some(&NewChatPrompt::Recipient)),
+            composer_placeholder(Some(&NewChatPrompt::Recipient))
+        );
+        assert_eq!(
+            text_field_display_text("", "Placeholder"),
+            SharedString::from("Placeholder")
+        );
+        assert_eq!(
+            text_field_display_text("typed", "Placeholder"),
+            SharedString::from("typed")
+        );
+        assert_eq!(
+            TextField::Search.element_id(),
+            ElementId::Name("home-search-text".into())
+        );
+        assert_eq!(
+            TextField::Composer.element_id(),
+            ElementId::Name("composer-input-text".into())
+        );
+    }
+
+    #[test]
+    fn accessible_labels_preserve_conversation_section_and_message_content() {
+        let group = conversation_with_kind(
+            "weekend@example.invalid",
+            "Weekend crew",
+            "Maya: tide times",
+            ConversationCategory::Group,
+        );
+        assert_eq!(
+            conversation_a11y_label(&group),
+            "Weekend crew, Groups, 10:18"
+        );
+        assert_eq!(conversation_a11y_description(&group), "Maya: tide times");
+        let empty = conversation("empty@example.invalid", "Empty", "   ");
+        assert_eq!(conversation_a11y_description(&empty), "2 participants");
+        assert_eq!(
+            section_a11y_label(ConversationCategory::Group, false, 1),
+            "Groups, 1 conversation"
+        );
+        assert_eq!(
+            section_a11y_label(ConversationCategory::Direct, true, 2),
+            "Direct, 2 conversations"
+        );
+
+        let message = MessageItem {
+            id: bloom_domain::MessageId::new(
+                bloom_domain::TransportId::new("test").unwrap(),
+                "message-1",
+            )
+            .unwrap(),
+            sender: "You".to_string(),
+            time: "10:20".to_string(),
+            body: "Hello synthetic thread".to_string(),
+            outgoing: true,
+            edited: true,
+            unsent: false,
+            delivery: "Sent".to_string(),
+            attachments: vec!["photo.png".to_string()],
+            reactions: vec!["ok".to_string()],
+        };
+        let label = message_a11y_label(&message);
+        for expected in [
+            "You",
+            "10:20",
+            "edited",
+            "Sent",
+            "Hello synthetic thread",
+            "Attachment: photo.png",
+            "Reactions: ok",
+        ] {
+            assert!(
+                label.contains(expected),
+                "message label missed {expected}: {label}"
+            );
+        }
+        let unsent = MessageItem {
+            body: String::new(),
+            edited: false,
+            unsent: true,
+            delivery: String::new(),
+            attachments: Vec::new(),
+            reactions: Vec::new(),
+            ..message
+        };
+        let unsent_label = message_a11y_label(&unsent);
+        assert!(unsent_label.contains("not sent"));
+        assert!(!unsent_label.contains("Attachment"));
+    }
+
+    #[test]
+    fn composer_accessibility_status_and_send_helpers_reflect_errors_and_uncertainty() {
+        let lines = vec![
+            (
+                "Outcome uncertain; verify the conversation before retrying.".to_string(),
+                0,
+            ),
+            (
+                "Failed draft saved; Ctrl+R or Recover restores it in its original context."
+                    .to_string(),
+                0,
+            ),
+        ];
+        assert_eq!(
+            status_lines_a11y_label(&lines),
+            "Outcome uncertain; verify the conversation before retrying. Failed draft saved; Ctrl+R or Recover restores it in its original context."
+        );
+        assert_eq!(status_lines_a11y_label(&[]), "");
+        assert_eq!(composer_status_role(true, false), Role::Alert);
+        assert_eq!(composer_status_role(false, true), Role::Alert);
+        assert_eq!(composer_status_role(false, false), Role::Status);
+
+        let recipient = NewChatPrompt::Recipient;
+        assert!(
+            send_button_description(Some(&recipient), true, false, false)
+                .contains("Sending in progress")
+        );
+        assert!(
+            send_button_description(Some(&recipient), false, true, false)
+                .contains("recipient address")
+        );
+        assert!(send_button_description(None, false, true, false).contains("Write a message"));
+        assert!(send_button_description(None, false, false, true).contains("uncertain"));
+        assert!(
+            send_button_description(Some(&recipient), false, false, false)
+                .contains("Continue to the message step")
+        );
+        assert!(send_button_description(None, false, false, false).contains("Send this message"));
+        assert!(recover_button_description(true).contains("Restore the failed draft"));
+        assert!(recover_button_description(false).contains("Unavailable"));
     }
 }

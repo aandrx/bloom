@@ -20,7 +20,7 @@ def rows(manifest):
 
 def main():
     failures = []
-    for name, minimum in (('rust-manifest.md', 400), ('gpui-manifest.md', 712),
+    for name, minimum in (('rust-manifest.md', 400), ('gpui-manifest.md', 640),
                           ('dart-manifest.md', 40)):
         path = BUNDLE / name
         if not path.is_file():
@@ -37,8 +37,7 @@ def main():
             for ref in refs:
                 if not (BUNDLE / ref).is_file():
                     failures.append(f'{name}: missing referenced file {ref}')
-    for name in ('README.md', 'MIT.txt', 'Apache-2.0.txt', 'MPL-2.0.txt',
-                 'CC0-1.0.txt'):
+    for name in ('MIT.txt', 'Apache-2.0.txt', 'MPL-2.0.txt'):
         path = BUNDLE / 'fallbacks' / name
         if not path.is_file() or path.stat().st_size == 0:
             failures.append(f'missing or empty fallback {name}')
@@ -47,9 +46,10 @@ def main():
         fallback_rows = rows(fallback_readme)
         if len(fallback_rows) < 100:
             failures.append('fallbacks/README.md lists too few packages')
-        if not any('| hexf-parse | 0.2.1 | CC0-1.0 |' in line
-                   for line in fallback_rows):
-            failures.append('fallbacks/README.md is missing the CC0-1.0 package')
+        if any('| CC0-1.0 |' in line for line in fallback_rows):
+            cc0 = BUNDLE / 'fallbacks' / 'CC0-1.0.txt'
+            if not cc0.is_file() or cc0.stat().st_size == 0:
+                failures.append('fallbacks/README.md uses CC0-1.0 but the fallback is missing')
     readme = BUNDLE / 'README.md'
     if not readme.is_file():
         failures.append('missing README.md')

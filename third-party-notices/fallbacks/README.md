@@ -55,59 +55,58 @@ copyright notice; review it before distribution.
 | wasm_evt_listener | 0.1.0 | MIT | https://github.com/Alorel/wasm-evt-listener-rs.git | root |
 | winapi-i686-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | https://github.com/retep998/winapi-rs | root |
 | winapi-x86_64-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | https://github.com/retep998/winapi-rs | root |
-| blade-graphics | 0.7.1 | MIT | https://github.com/kvark/blade | gpui |
-| blade-macros | 0.3.0 | MIT | https://github.com/kvark/blade | gpui |
-| blade-util | 0.3.0 | MIT | https://github.com/kvark/blade | gpui |
-| block | 0.1.6 | MIT | http://github.com/SSheldon/rust-block | gpui |
+| accesskit | 0.24.1 | MIT OR Apache-2.0 | https://github.com/AccessKit/accesskit | gpui |
+| accesskit_atspi_common | 0.19.1 | MIT OR Apache-2.0 | https://github.com/AccessKit/accesskit | gpui |
+| accesskit_consumer | 0.38.0 | MIT OR Apache-2.0 | https://github.com/AccessKit/accesskit | gpui |
+| accesskit_macos | 0.26.3 | MIT OR Apache-2.0 | https://github.com/AccessKit/accesskit | gpui |
+| accesskit_unix | 0.22.1 | MIT OR Apache-2.0 | https://github.com/AccessKit/accesskit | gpui |
+| accesskit_windows | 0.34.0 | MIT OR Apache-2.0 | https://github.com/AccessKit/accesskit | gpui |
+| block2 | 0.5.1 | MIT | https://github.com/madsmtm/objc2 | gpui |
 | block2 | 0.6.2 | MIT | https://github.com/madsmtm/objc2 | gpui |
-| convert_case | 0.4.0 | MIT | https://github.com/rutrum/convert-case | gpui |
-| dispatch | 0.2.0 | MIT | http://github.com/SSheldon/rust-dispatch | gpui |
 | dispatch2 | 0.3.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
-| dtor | 0.0.6 | Apache-2.0 OR MIT | https://github.com/mmastrac/rust-ctor | gpui |
-| dtor-proc-macro | 0.0.5 | Apache-2.0 OR MIT | https://github.com/mmastrac/rust-ctor | gpui |
 | dwrote | 0.11.5 | MPL-2.0 | https://github.com/servo/dwrote-rs | gpui |
-| gloo-timers | 0.3.0 | MIT OR Apache-2.0 | https://github.com/rustwasm/gloo/tree/master/crates/timers | gpui |
-| gpu-alloc | 0.6.2 | MIT OR Apache-2.0 | https://github.com/zakarumych/gpu-alloc | gpui |
-| gpu-alloc-ash | 0.7.1 | MIT OR Apache-2.0 | https://github.com/zakarumych/gpu-alloc | gpui |
-| gpu-alloc-types | 0.3.1 | MIT OR Apache-2.0 | https://github.com/zakarumych/gpu-alloc | gpui |
-| hexf-parse | 0.2.1 | CC0-1.0 | https://github.com/lifthrasiir/hexf | gpui |
-| leak | 0.1.2 | Apache-2.0 OR MIT | https://github.com/jmesmon/leak.git | gpui |
-| leaky-cow | 0.1.1 | MIT / Apache-2.0 | https://github.com/notriddle/rust-leaky-cow | gpui |
-| lyon | 1.0.19 | MIT OR Apache-2.0 | https://github.com/nical/lyon | gpui |
-| lyon_algorithms | 1.0.22 | MIT OR Apache-2.0 | https://github.com/nical/lyon | gpui |
+| gl_generator | 0.14.0 | Apache-2.0 | https://github.com/brendanzab/gl-rs/ | gpui |
+| harfrust | 0.5.2 | MIT | https://github.com/harfbuzz/harfrust | gpui |
+| jni-sys-macros | 0.4.1 | MIT OR Apache-2.0 | https://github.com/jni-rs/jni-sys | gpui |
+| khronos_api | 3.1.0 | Apache-2.0 | https://github.com/brendanzab/gl-rs/ | gpui |
 | lyon_geom | 1.0.20 | MIT OR Apache-2.0 | https://github.com/nical/lyon | gpui |
 | lyon_path | 1.0.19 | MIT OR Apache-2.0 | https://github.com/nical/lyon | gpui |
-| lyon_tessellation | 1.0.23 | MIT OR Apache-2.0 | https://github.com/nical/lyon | gpui |
-| mac | 0.1.1 | MIT/Apache-2.0 | https://github.com/reem/rust-mac.git | gpui |
-| malloc_buf | 0.0.6 | MIT | https://github.com/SSheldon/malloc_buf | gpui |
-| naga | 25.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu/tree/trunk/naga | gpui |
-| objc-foundation | 0.1.1 | MIT | http://github.com/SSheldon/rust-objc-foundation | gpui |
+| mac-notification-sys | 0.6.16 | MIT/Apache-2.0 | https://github.com/h4llow3En/mac-notification-sys | gpui |
+| ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 | https://github.com/rust-mobile/ndk | gpui |
+| objc-sys | 0.3.5 | MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2 | 0.5.3 | MIT | https://github.com/madsmtm/objc2 | gpui |
 | objc2 | 0.6.5 | MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2-app-kit | 0.2.2 | MIT | https://github.com/madsmtm/objc2 | gpui |
 | objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2-core-data | 0.2.2 | MIT | https://github.com/madsmtm/objc2 | gpui |
 | objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2-core-graphics | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2-core-image | 0.2.2 | MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2-core-text | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2-core-video | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
 | objc2-encode | 4.1.0 | MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2-foundation | 0.2.2 | MIT | https://github.com/madsmtm/objc2 | gpui |
 | objc2-foundation | 0.3.2 | MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2-io-surface | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2-metal | 0.2.2 | MIT | https://github.com/madsmtm/objc2 | gpui |
 | objc2-metal | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2-quartz-core | 0.2.2 | MIT | https://github.com/madsmtm/objc2 | gpui |
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2-security | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
 | objc2-ui-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
-| objc_exception | 0.1.2 | MIT | http://github.com/SSheldon/rust-objc-exception | gpui |
-| objc_id | 0.1.1 | MIT | http://github.com/SSheldon/rust-objc-id | gpui |
+| objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
+| objc2-user-notifications | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | gpui |
 | pathfinder_geometry | 0.5.1 | MIT/Apache-2.0 | https://github.com/servo/pathfinder | gpui |
 | pathfinder_simd | 0.5.7 | MIT OR Apache-2.0 | https://github.com/servo/pathfinder | gpui |
 | profiling | 1.0.18 | MIT OR Apache-2.0 | https://github.com/aclysma/profiling | gpui |
 | profiling-procmacros | 1.0.18 | MIT OR Apache-2.0 | https://github.com/aclysma/profiling | gpui |
 | r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | https://github.com/r-efi/r-efi | gpui |
 | r-efi | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | https://github.com/r-efi/r-efi | gpui |
-| screencapturekit | 0.2.8 | MIT OR Apache-2.0 | https://github.com/svtlabs/screencapturekit-rs/tree/main/screencapturekit | gpui |
-| screencapturekit-sys | 0.2.8 | MIT OR Apache-2.0 | https://github.com/svtlabs/screencapturekit-rs/tree/main/screencapturekit-sys | gpui |
 | seahash | 4.1.0 | MIT | https://gitlab.redox-os.org/redox-os/seahash | gpui |
-| spirv | 0.3.0+sdk-1.3.268.0 | Apache-2.0 | https://github.com/gfx-rs/rspirv | gpui |
-| stacksafe | 0.1.4 | Apache-2.0 | https://github.com/fast/stacksafe | gpui |
-| stacksafe-macro | 0.1.4 | Apache-2.0 | https://github.com/fast/stacksafe | gpui |
+| spirv | 0.4.0+sdk-1.4.341.0 | Apache-2.0 | https://github.com/gfx-rs/rspirv | gpui |
 | svg_fmt | 0.4.5 | MIT/Apache-2.0 | https://github.com/nical/rust_debug | gpui |
-| taffy | 0.9.0 | MIT | https://github.com/DioxusLabs/taffy | gpui |
-| wayland-protocols-plasma | 0.2.0 | MIT | https://github.com/smithay/wayland-rs | gpui |
+| taffy | 0.16.1 | MIT | https://github.com/DioxusLabs/taffy | gpui |
 | winapi-i686-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | https://github.com/retep998/winapi-rs | gpui |
 | winapi-x86_64-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | https://github.com/retep998/winapi-rs | gpui |
-| xim-ctext | 0.3.0 | MIT | https://github.com/Riey/xim-rs | gpui |
-| xim-parser | 0.2.2 | MIT | https://github.com/Riey/xim-rs | gpui |
+| zed-xim-ctext | 0.3.0 | MIT | https://github.com/Riey/xim-rs | gpui |
+| zed-xim-parser | 0.3.0 | MIT | https://github.com/Riey/xim-rs | gpui |

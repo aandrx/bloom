@@ -35,9 +35,10 @@ member.
   channels.
 
 It has no daemon draft persistence, attachments, reactions, notifications,
-completed distribution packaging, or production visual/accessibility work. Drafts are local to the running window; the default
-safety posture remains synthetic fixtures only with an explicit socket, never a
-live account or default daemon path.
+completed distribution packaging, or automated assistive-technology conformance
+verification. Drafts are local to the running window; the default safety posture
+remains synthetic fixtures only with an explicit socket, never a live account
+or default daemon path.
 
 ## Packaging and run path
 
@@ -65,12 +66,43 @@ Linux builds require X11/Wayland development headers (`libxcb`,
 `libxkbcommon`, `libxkbcommon-x11` and related xcb libraries); the corresponding
 libraries are required at runtime. The separate CI `gpui` job and the generated
 `gpui-manifest.md` notice bundle now cover this workspace; legal/licensing review
-of the expanded notice bundle and the remaining presented-frame, manual IME,
-selection, accessibility and preview validation remain open. The latest
+of the refreshed notice bundle and the remaining presented-frame, manual IME,
+selection, live assistive-technology and preview validation remain open. The latest
 synthetic/headless preview-parity polish pass is recorded in
 [docs/gpui-validation.md](../../docs/gpui-validation.md); exact preview folder
 names, artwork, bundled fonts, the custom-background preview source image,
 attachment `+` flow and a default home initial view remain owner decisions.
+
+## Accessibility semantics
+
+The client targets GPUI 0.3.0 and the `gpui_platform` 0.3.0 platform adapter
+(Wayland and X11 features) on the repository's pinned Rust 1.100.0 toolchain.
+It attaches AccessKit semantics through GPUI 0.3 element roles, accessible
+names/descriptions, states and accessibility actions:
+
+- The root, rail and home/thread/new-chat panes are exposed as meaningful
+  containers with stable IDs.
+- Navigation controls, conversation rows, search results, section toggles,
+  background controls, clear search, cancel, recover and send controls carry
+  stable IDs, roles, labels, selected/expanded/toggled/disabled/busy or
+  uncertainty descriptions where applicable.
+- Home/search and composer inputs expose their input role, label, current value,
+  placeholder and focus action through an accessible wrapper; the custom
+  `TextElement` keeps its `EntityInputHandler` keyboard path and exposes its
+  text as a labelled child.
+- The virtualized transcript is exposed as a list with accessible item labels,
+  content summaries and position/size in set for rendered rows. Off-screen rows
+  remain virtualized instead of being forced into the tree.
+- Accessible click activation goes through `on_a11y_action` to the same view
+  handlers used by pointer clicks.
+
+These semantics are covered by headless helper tests plus an isolated synthetic
+AT-SPI run of the real app that observes the application/frame, sidebar
+controls, conversation list, transcript message items, message composer
+input/Send button and status nodes. They do not claim full screen-reader
+conformance, real-browser/visual parity, live daemon behavior or production
+readiness; the GPUI client remains opt-in and unsupported pending step 3
+validation in [docs/gpui-validation.md](../../docs/gpui-validation.md).
 
 ## Build and test
 
@@ -84,8 +116,9 @@ cargo fmt --manifest-path apps/bloom-gpui/Cargo.toml -- --check
 cargo build --manifest-path apps/bloom-gpui/Cargo.toml
 ```
 
-The workspace pins `gpui = "=0.2.2"` and `libc = "=0.2.186"` because GPUI's
-transitive `xattr 0.2.3` still references `libc::ENOATTR`. Its own
+The workspace pins `gpui = "=0.3.0"` and
+`gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }` and
+uses the repository's `rust-toolchain.toml` Rust 1.100.0 toolchain. Its own
 `Cargo.lock` is tracked. Linux builds need the normal X11/Wayland development
 headers.
 
@@ -118,6 +151,12 @@ both socket and store, preseed synthetic fixtures, and terminate the child.
   conversations injected through synthetic `ReadinessSnapshot` values, and the
   two-step recipient-then-body new-chat flow.
 - `bridge` unit tests cover channel failure reporting without a daemon.
+- The binary unit tests also cover accessibility helper semantics for input
+  roles/labels/placeholders, conversation and message labels, section counts,
+  composer status roles, disabled/busy/uncertain descriptions and recovery
+  wording. An isolated synthetic AT-SPI run of the real app additionally
+  verifies tree exposure and control/content labels; manual screen-reader
+  interaction remains unverified.
 - `tests/fake_daemon.rs` starts `scripts/stateful-fake-daemon.py` on an
   isolated temporary socket and store for each test. It covers read-only
   loading, successful exact-body sending with parked/draft cleanup and Sent

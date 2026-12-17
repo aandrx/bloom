@@ -113,11 +113,17 @@ formatting and `cargo build -p bloom-tui` passed; `sh -n scripts/bloom` passed;
 smoke with `--with-gui` present, absent-optional warning, and required `bloomd`
 removal failure; `scripts/test-launcher-e2e.py` passed 29 tests including the
 wrapper `--gui` release/debug stub flows and option refusals. CI coverage (the
-separate `gpui` workflow job) and third-party notice generation (712 GPUI
-packages, 390 notice files, 56 fallbacks including CC0-1.0) are now implemented
-and tested; legal/licensing review of the expanded bundle and a real
-staged-install smoke remain open, and the GPUI client stays unsupported until
-step 3 validation closes.
+separate `gpui` workflow job, both jobs pinned to Rust 1.100.0 after the GPUI
+0.3.0 migration) and third-party notice generation (641 GPUI packages, 349
+notice files, 55 GPUI fallbacks; 103 combined Rust fallbacks) are now implemented
+and tested; legal/licensing review of the refreshed bundle and any live
+staged-install/engine smoke remain open, and the GPUI client stays unsupported
+until step 3 validation closes. A synthetic staged-prefix smoke with all four
+real binaries (including the migrated GPUI 0.3.0 binary) passed in a temporary
+prefix with no engine/daemon start; the refreshed 641-package/349-notice/55-
+fallback GPUI bundle (103 combined Rust fallbacks) is checked by
+`scripts/test-third-party-notices.py` and `scripts/test-staging.py` (21 tests,
+2 opt-in smokes skipped without environment).
 
 ## B-4c release paperwork
 

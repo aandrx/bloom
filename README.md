@@ -38,7 +38,7 @@ See the [reading/navigation review](docs/ux-polish-review.md) and [switching-lat
 
 Prerequisites:
 
-- **Rust**, pinned by `rust-toolchain.toml` (currently 1.97.1). Rustup picks it up
+- **Rust**, pinned by `rust-toolchain.toml` (currently 1.100.0). Rustup picks it up
 automatically; bump the pin deliberately and re-verify, since CI installs the
 same version.
 - **Dart 3.13.4**, used by the engine sidecar in `ext/bloom-engine-sidecar/dart`.
