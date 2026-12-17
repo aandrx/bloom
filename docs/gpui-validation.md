@@ -22,7 +22,7 @@ real daemon.
 | --- | --- | --- |
 | Presented-frame timing | Blocked | GPUI 0.2.2 exposes no presented-frame callback or compositor presentation timestamp. |
 | Manual IME and selection validation | Not validated manually; synthetic editor tests added | No input method service or input-injection tool is available in this session; seven EditorState selection/marked-text tests now cover the logic, but manual platform validation did not happen. |
-| Accessibility | Blocked for platform semantics; app-level contrast added | GPUI 0.2.2 has no AT-SPI/accessibility API and the running app did not appear in the AT-SPI registry; a High contrast theme and `NO_COLOR` startup were added with tested contrast ratios. An isolated GPUI 0.3 probe confirmed AccessKit/AT-SPI APIs exist but require Rust 1.100.0 (not installable here without owner approval); no AT-SPI tree was observed. |
+| Accessibility | Platform semantics unavailable in GPUI 0.2.2; isolated GPUI 0.3 probe exposed an AccessKit/AT-SPI tree with Rust 1.100.0 | GPUI 0.2.2 has no AT-SPI/accessibility API and the running app did not appear in the AT-SPI registry; a High contrast theme and `NO_COLOR` startup were added with tested contrast ratios. A minimal isolated GPUI 0.3.0 probe built with isolated Rust 1.100.0 exposed an AccessKit application/frame/button tree; migrating Bloom and implementing its accessible semantics remains open. |
 | Comparison against `design/previews/gpui-*.png` | Performed; thread, home/search, grouping, background and new-conversation follow-ups landed | Desktop/mobile thread, home/landing, local search, collapsible Group/Direct sections, a two-step New chat recipient/body flow with actual daemon `start_conversation` sending (synthetic tests only) and custom background picker/drop now follow the preview structure; exact Friends/Family/Studio folder names and exact artwork remain absent. |
 | Packaging review | Performed; follow-up and synthetic staged-prefix smoke landed | Install/wrapper/doctor/staging, CI, third-party notices and a temporary real-binary staged-prefix smoke now cover GPUI; legal/licensing review and a live engine/registration staged smoke remain open and the client remains unsupported. |
 
@@ -362,7 +362,8 @@ confirmed:
   feature gate, and a diagnostic local macro patch then hits a second E0658
   blocker for `core::mem::DropGuard` in unmodified `gpui 0.3.0/src/app.rs`.
   Those APIs stabilize in Rust 1.100.0, so GPUI 0.3.x needs at least 1.100.0;
-  no global toolchain was installed and no GPUI 0.3 binary was built.
+  no global toolchain was installed; the owner-approved isolated 1.100.0
+  follow-up below then built the minimal probe.
 - GPUI 0.3.0 supplies AccessKit roots and element APIs (`.role(...)`,
   `.aria_label(...)`, `.aria_selected/...`, `.on_a11y_action(...)`), Linux
   X11/Wayland adapters and `gpui_platform::application()`. Migration requires
@@ -371,18 +372,32 @@ confirmed:
   `TextElement` and virtualized list accessible semantics, and moving the GPUI
   CI job to Rust 1.100.0 (root workspace compatibility with 1.100.0 is
   unverified).
-- No GPUI 0.3 probe could be built with the installed compiler, so no AT-SPI
-  application/role tree was observed; the accessibility gate remains open.
+- **Follow-up with owner-approved Rust 1.100.0:** an isolated toolchain was
+  installed under `RUSTUP_HOME=/var/tmp/bloom-rustup` (no global toolchain or
+  repository Cargo/toolchain config changed). The minimal standalone
+  `bloom-atspi-probe` in `/var/tmp/bloom-atspi-probe` built against
+  `gpui = "=0.3.0"` and `gpui_platform = "=0.3.0"` with Rust 1.100.0 and ran
+  under an isolated headless Sway session with a private `dbus-run-session`
+  AT-SPI bus and manually started `at-spi2-registryd`. After enabling
+  `org.a11y.Status.IsEnabled`, the isolated AT-SPI tree exposed:
+  `desktop children: 2`; `APP 1: 'bloom-atspi-probe'`; `application
+  name='bloom-atspi-probe' ... toolkit='AccessKit'`; `frame name='Bloom A11y
+  Probe'`; `embedded name='Bloom A11y Probe'`; and `button name='Probe
+  Button' ... toolkit='AccessKit'`. This confirms the GPUI 0.3
+  AccessKit/AT-SPI path works for an accessible role/name probe; the
+  accessibility gate remains open until Bloom itself is migrated and its
+  controls, text inputs, lists and actions are verified in the tree. No live
+  Bloom daemon/engine/account was used and the probe remains uncommitted.
 - The GPUI 0.3 dependency set changes from 716 to roughly 644 lockfile packages
   in the offline probe (roughly 201 added and 273 removed name/version pairs),
   adding AccessKit/AT-SPI/zbus/wgpu/harfrust and ten new fallback-less license
   entries to inspect. The notice bundle must be regenerated and re-reviewed
   before distribution; the current frozen 712-package bundle is inventoried in
   [gpui-legal-review-packet.md](gpui-legal-review-packet.md).
-- The smallest next step is owner approval to install/use Rust 1.100.0, build
-  the minimal accessible-window probe offline, and query the AT-SPI tree inside
-  an isolated `dbus-run-session`/headless display before migrating production
-  code.
+- The next step is an owner decision on migrating `apps/bloom-gpui` to GPUI
+  0.3.x and Rust 1.100.0 (including CI, lockfile/notice regeneration and
+  app-level accessibility semantics); root workspace compatibility with Rust
+  1.100.0 is unverified.
 
 ## Packaging review
 

@@ -259,8 +259,11 @@ comparison against `design/previews/gpui-*.png`, and packaging review. See
       tested WCAG contrast ratios (78 GPUI tests total, synthetic only) have been added.
       An isolated GPUI 0.3 probe found AccessKit/AT-SPI APIs and Linux adapters
       exist, but GPUI 0.3 requires Rust 1.100.0 (`trim_prefix_suffix` and
-      `DropGuard` are unstable on pinned 1.97.1); no GPUI 0.3 binary was built
-      and no AT-SPI tree was observed.
+      `DropGuard` are unstable on pinned 1.97.1). An owner-approved isolated
+      Rust 1.100.0 probe then built a minimal GPUI 0.3 window and exposed an
+      AccessKit/AT-SPI application/frame/button tree (`bloom-atspi-probe`);
+      Bloom itself still needs the GPUI/toolchain migration and accessible
+      semantics, so the gate remains open.
 - [ ] Comparison against `design/previews/gpui-*.png`: performed with synthetic
       captures; follow-ups now match the desktop/mobile thread structure,
       palette, avatars, centered transcript, floating composer, home/landing
