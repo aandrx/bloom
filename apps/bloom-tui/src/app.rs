@@ -2069,9 +2069,17 @@ impl App {
             .flat_map(|conversation| &conversation.participants)
             .filter(|participant| !participant.is_me)
         {
+            // One entry per contact. When a number appears both bare and as
+            // `tel:`, show the `tel:` form: it is the one messages arrive from.
+            let handle = &participant.handle;
             handles
-                .entry(nickname_key(&participant.handle))
-                .or_insert_with(|| participant.handle.clone());
+                .entry(nickname_key(handle))
+                .and_modify(|kept| {
+                    if kept.kind() != &HandleKind::Tel && handle.kind() == &HandleKind::Tel {
+                        *kept = handle.clone();
+                    }
+                })
+                .or_insert_with(|| handle.clone());
         }
         let mut handles: Vec<_> = handles.into_values().collect();
         handles.sort_by_key(|handle| {
@@ -2098,7 +2106,7 @@ impl App {
             .filter(|handle| {
                 let nickname = self.nicknames.get(&nickname_key(handle));
                 let matches_phone = phone_query.as_ref().is_some_and(|query| {
-                    handle.kind() == &HandleKind::Tel
+                    nickname_key(handle).starts_with("tel:")
                         && phone_search_digits(handle.value())
                             .is_some_and(|number| number.contains(query))
                 });
@@ -6295,6 +6303,14 @@ fn phone_search_digits(value: &str) -> Option<String> {
 }
 
 pub fn nickname_key(handle: &Handle) -> String {
+    // The engine's chat listing names phone participants without the `tel:`
+    // scheme. The exact same number is the same contact, matching the
+    // daemon's identity key; a missing `+` or country code is never supplied.
+    if handle.kind() == &HandleKind::Opaque {
+        if let Some(number) = bloom_client::config::bare_phone_number(handle.value()) {
+            return format!("tel:{number}");
+        }
+    }
     let kind = match handle.kind() {
         HandleKind::Tel => "tel",
         HandleKind::Email => "email",
@@ -8162,6 +8178,69 @@ mod tests {
         let formatted = Handle::new(HandleKind::Tel, "+1 (555) 000-0009").unwrap();
         let normalized = Handle::new(HandleKind::Tel, "+15550000009").unwrap();
         assert_eq!(nickname_key(&formatted), nickname_key(&normalized));
+    }
+
+    #[test]
+    fn a_bare_number_and_its_tel_form_are_one_contact_shown_as_tel() {
+        let participant = |kind, value: &str| Participant {
+            handle: Handle::new(kind, value).unwrap(),
+            display_name: None,
+            is_me: false,
+        };
+        let mut listed = conversation("listed", None);
+        listed.kind = ConversationKind::Group;
+        listed.participants = vec![
+            participant(HandleKind::Opaque, "+15550000041"),
+            // Missing the `+`: a different contact, never merged by guessing.
+            participant(HandleKind::Opaque, "15550000042"),
+        ];
+        let mut messages = conversation("messages", Some(5));
+        messages.participants = vec![participant(HandleKind::Tel, "+15550000041")];
+        let mut other = conversation("other", Some(4));
+        other.participants = vec![participant(HandleKind::Tel, "+15550000042")];
+
+        let mut app = App::default();
+        // Both orders, so the `tel:` preference cannot depend on which comes first.
+        for rows in [
+            vec![listed.clone(), messages.clone(), other.clone()],
+            vec![other.clone(), messages.clone(), listed.clone()],
+        ] {
+            app.set_conversations(rows);
+            let values: Vec<_> = app
+                .contact_handles()
+                .iter()
+                .map(|handle| {
+                    nickname_key(handle)
+                        + " "
+                        + handle.value()
+                        + if handle.kind() == &HandleKind::Tel {
+                            " tel"
+                        } else {
+                            " bare"
+                        }
+                })
+                .collect();
+            assert_eq!(values.len(), 3, "{values:?}");
+            assert!(values.contains(&"tel:+15550000041 +15550000041 tel".to_owned()));
+            assert!(!values
+                .iter()
+                .any(|value| value.ends_with("+15550000041 bare")));
+            assert!(values.contains(&"tel:15550000042 15550000042 bare".to_owned()));
+            assert!(values.contains(&"tel:+15550000042 +15550000042 tel".to_owned()));
+        }
+
+        let bare = Handle::new(HandleKind::Opaque, "+1 555 000 0041").unwrap();
+        let tel = Handle::new(HandleKind::Tel, "+15550000041").unwrap();
+        app.nicknames.insert(nickname_key(&bare), "Maya".into());
+        assert_eq!(app.contact_label(&tel), "Maya");
+        assert_ne!(
+            nickname_key(&Handle::new(HandleKind::Opaque, "15550000041").unwrap()),
+            nickname_key(&tel)
+        );
+        assert_eq!(
+            nickname_key(&Handle::new(HandleKind::Opaque, "chat-1").unwrap()),
+            "opaque:chat-1"
+        );
     }
 
     #[test]

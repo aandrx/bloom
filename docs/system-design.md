@@ -50,7 +50,7 @@ An opt-in, unsupported GPUI client lives in the separate `apps/bloom-gpui` Cargo
 
 ## Identity and sends
 
-IDs are scoped by transport. Display titles/nicknames do not change routing identity. Direct-chat reconciliation requires exact, justified normalized participant identity; groups or ambiguous identities are not guessed into a merge. Aliases preserve stable local identity/history and preferences; tests exercise selection and draft migration.
+IDs are scoped by transport. Display titles/nicknames do not change routing identity. Direct-chat reconciliation requires exact, justified normalized participant identity; groups or ambiguous identities are not guessed into a merge. A scheme-less phone-shaped handle has the same identity key as its exact `tel:` form; a missing `+` or country code is never supplied. Aliases preserve stable local identity/history and preferences; tests exercise selection and draft migration.
 
 Starting a conversation reuses a validated matching direct conversation, never a group that happens to contain the recipient. Engine handles are normalized idempotently (`mailto:`/`tel:`) and passed without double prefixes. Group text targets all recipients only when the sidecar advertises recipient-list support; generic capability declarations are conservative. Non-text outbound content is rejected rather than silently stripped.
 

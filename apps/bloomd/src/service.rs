@@ -679,6 +679,7 @@ impl RequestHandler for Service {
                 };
                 log_identity_links(linked);
             }
+            log_unlinked_phone_forms(store::unlinked_phone_forms(&store).unwrap_or(0));
             let mut conversations =
                 store::list_conversations(&store).map_err(|_| ProtocolError::Internal)?;
             // The engine's listing carries no message text, so the preview comes
@@ -1205,6 +1206,17 @@ fn sync_finish(outcome: SyncOutcome) -> Finish {
         // The rejected row cannot be counted as persisted, so no observed count
         // is claimed for a conflict-only result.
         SyncOutcome::IdentityConflict { .. } => Finish::IdentityConflict(0),
+    }
+}
+
+/// Log the count of phone identities left unlinked because one form lacks a
+/// `+` or country code, once per distinct nonzero count. Never the numbers.
+fn log_unlinked_phone_forms(count: usize) {
+    static LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if count > 0 && LOGGED.swap(count, std::sync::atomic::Ordering::Relaxed) != count {
+        eprintln!(
+            "bloomd: direct identity reconciliation outcome=not_linked phone_forms_without_country_code={count} match=none"
+        );
     }
 }
 

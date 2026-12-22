@@ -18,7 +18,7 @@ pub use drafts::{
 pub(crate) use identity::direct_conversation_matches;
 pub use identity::{
     identity_conflict_block_ids, identity_conflict_shape, reconcile_direct_conversation,
-    reconcile_stored_direct_conversations,
+    reconcile_stored_direct_conversations, unlinked_phone_forms,
 };
 pub use ingest::{ingest_inbound, ingest_inbound_with_parts, ingest_message, update_delivery};
 pub use messages::{

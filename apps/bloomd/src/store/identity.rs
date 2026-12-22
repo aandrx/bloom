@@ -3,7 +3,7 @@ use bloom_domain::{
     Conversation, ConversationId, ConversationKind, Handle, HandleKind, Participant,
 };
 use rusqlite::params;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn stable_id(id: &ConversationId) -> Result<String, StoreError> {
     serde_json::to_string(id).map_err(|_| StoreError::Schema)
@@ -530,6 +530,32 @@ pub fn reconcile_stored_direct_conversations(
     Ok(linked)
 }
 
+/// How many direct-chat phone identities stored without a `+` end with the
+/// digits of a stored `+` identity, so they may be one person written with and
+/// without a country code. They are never linked, because supplying a country
+/// code is a guess; the count only shows whether the case occurs. A count, not
+/// identifiers, so it is safe to log.
+pub fn unlinked_phone_forms(store: &EncryptedStore) -> Result<usize, StoreError> {
+    let keys = stored_conversations(&store._connection)?
+        .iter()
+        .filter_map(|row| direct_handle(row).and_then(handle_key))
+        .filter_map(|key| key.strip_prefix("tel:").map(str::to_owned))
+        .collect::<BTreeSet<_>>();
+    let international = keys
+        .iter()
+        .filter_map(|key| key.strip_prefix('+'))
+        .collect::<Vec<_>>();
+    Ok(keys
+        .iter()
+        .filter(|key| !key.starts_with('+') && key.len() >= 7)
+        .filter(|key| {
+            international
+                .iter()
+                .any(|full| full.ends_with(key.as_str()))
+        })
+        .count())
+}
+
 fn direct_handle(conversation: &Conversation) -> Option<&Handle> {
     if conversation.kind != ConversationKind::Direct {
         return None;
@@ -633,30 +659,37 @@ fn canonical_handle(handle: &Handle) -> Option<Handle> {
 fn handle_key(handle: &Handle) -> Option<String> {
     let value = match handle.kind() {
         HandleKind::Email => format!("email:{}", handle.value()),
-        HandleKind::Opaque => format!("opaque:{}", handle.value()),
-        HandleKind::Tel => {
-            let value = handle.value();
-            let mut normalized = String::new();
-            let mut digits = 0usize;
-            for (index, character) in value.chars().enumerate() {
-                if character.is_ascii_digit() {
-                    digits += 1;
-                    normalized.push(character);
-                } else if character == '+' && index == 0 {
-                    normalized.push(character);
-                } else if character.is_whitespace() || "().-".contains(character) {
-                    continue;
-                } else {
-                    return None;
-                }
-            }
-            if digits == 0 {
-                return None;
-            }
-            format!("tel:{normalized}")
+        // The engine's chat listing names phone participants without the
+        // `tel:` scheme, so they arrive as opaque handles. The exact same
+        // number is still the same person, or a listed chat never links to
+        // the chat carrying its messages.
+        HandleKind::Opaque => {
+            phone_key(handle.value()).unwrap_or_else(|| format!("opaque:{}", handle.value()))
         }
+        HandleKind::Tel => phone_key(handle.value())?,
     };
     Some(value)
+}
+
+/// Identity key of a phone number: digits and an optional leading `+`, with
+/// display punctuation removed. Exact: a missing `+` or country code is never
+/// supplied, so `15550000001` and `+15550000001` stay different identities.
+fn phone_key(value: &str) -> Option<String> {
+    let mut normalized = String::new();
+    let mut digits = 0usize;
+    for (index, character) in value.chars().enumerate() {
+        if character.is_ascii_digit() {
+            digits += 1;
+            normalized.push(character);
+        } else if character == '+' && index == 0 {
+            normalized.push(character);
+        } else if character.is_whitespace() || "().-".contains(character) {
+            continue;
+        } else {
+            return None;
+        }
+    }
+    (digits > 0).then(|| format!("tel:{normalized}"))
 }
 
 fn synthetic_id(handle: &Handle) -> String {
@@ -1160,10 +1193,12 @@ mod tests {
             None,
         );
         group.kind = ConversationKind::Group;
+        // A bare number missing the `+` is a different identity: supplying it
+        // would be a guess.
         let opaque = direct(
             "opaque-guid",
             "opaque-guid",
-            "+15550000001",
+            "15550000001",
             HandleKind::Opaque,
             None,
         );
@@ -1408,6 +1443,113 @@ mod tests {
         assert_ne!(
             handle_key(&Handle::new(HandleKind::Email, "a@example.test").unwrap()),
             handle_key(&Handle::new(HandleKind::Opaque, "a@example.test").unwrap())
+        );
+    }
+
+    #[test]
+    fn a_bare_phone_number_is_the_same_identity_as_its_tel_form() {
+        let tel = handle_key(&Handle::new(HandleKind::Tel, "+15550000001").unwrap());
+        for bare in ["+15550000001", "+1 (555) 000-0001"] {
+            assert_eq!(
+                handle_key(&Handle::new(HandleKind::Opaque, bare).unwrap()),
+                tel,
+                "{bare}"
+            );
+        }
+        // Exact only: a missing `+` or country code is never supplied.
+        for different in ["15550000001", "5550000001"] {
+            assert_ne!(
+                handle_key(&Handle::new(HandleKind::Opaque, different).unwrap()),
+                tel,
+                "{different}"
+            );
+        }
+        // Anything not shaped like a phone number keeps its opaque identity.
+        for opaque in ["urn:biz:abc-123", "+1555x0000001", "chat-1"] {
+            assert_eq!(
+                handle_key(&Handle::new(HandleKind::Opaque, opaque).unwrap()),
+                Some(format!("opaque:{opaque}")),
+            );
+        }
+    }
+
+    #[test]
+    fn a_listed_chat_with_a_bare_number_links_to_its_tel_chat_and_keeps_history() {
+        let (_dir, mut store) = setup();
+        let messages = direct(
+            "iMessage;-;tel:+15550000021",
+            "iMessage;-;tel:+15550000021",
+            "+15550000021",
+            HandleKind::Tel,
+            Some(30),
+        );
+        let listed = direct(
+            "any;-;+15550000021",
+            "any;-;+15550000021",
+            "+15550000021",
+            HandleKind::Opaque,
+            None,
+        );
+        // A different number missing its `+` must stay its own chat.
+        let missing_plus = direct(
+            "any;-;15550000022",
+            "any;-;15550000022",
+            "15550000022",
+            HandleKind::Opaque,
+            None,
+        );
+        let unrelated = direct(
+            "iMessage;-;tel:+15550000022",
+            "iMessage;-;tel:+15550000022",
+            "+15550000022",
+            HandleKind::Tel,
+            Some(40),
+        );
+        for row in [&messages, &listed, &missing_plus, &unrelated] {
+            super::super::conversations::upsert_conversation(&mut store, row).unwrap();
+        }
+        super::super::ingest::ingest_message(
+            &mut store,
+            &message(&messages, "m-1", 30, "synthetic hello"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            reconcile_stored_direct_conversations(&mut store).unwrap(),
+            1
+        );
+        let rows = super::super::conversations::list_conversations(&store).unwrap();
+        assert_eq!(rows.len(), 3, "only the exact pair collapses: {rows:#?}");
+        let linked = rows
+            .iter()
+            .find(|row| row.id == messages.id || row.aliases.contains(&messages.id))
+            .expect("the message chat stays listed");
+        assert!(
+            linked.id == listed.id || linked.aliases.contains(&listed.id),
+            "the listed bare-number chat links to the message chat"
+        );
+        assert_eq!(
+            linked.remote_id, messages.remote_id,
+            "sends route to the chat that carries the messages"
+        );
+        let history = super::super::messages::history_for_conversation(&store, linked, 10).unwrap();
+        assert_eq!(history.len(), 1, "history is kept");
+        for separate in [&missing_plus, &unrelated] {
+            assert!(
+                rows.iter()
+                    .all(|row| row.id == separate.id || !row.aliases.contains(&separate.id)),
+                "{} must not be linked",
+                separate.id.value()
+            );
+        }
+        assert_eq!(
+            reconcile_stored_direct_conversations(&mut store).unwrap(),
+            0
+        );
+        assert_eq!(
+            unlinked_phone_forms(&store).unwrap(),
+            1,
+            "the pair differing by `+` is counted, never linked"
         );
     }
 }

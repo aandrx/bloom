@@ -124,13 +124,18 @@ impl Config {
                 Some("Invalid local theme preference; using automatic theme.".into()),
             );
         }
-        let mut nickname_entries: Vec<_> = config.nicknames.drain().collect();
-        nickname_entries.sort_by(|left, right| left.0.cmp(&right.0));
-        for (key, nickname) in nickname_entries {
-            config
-                .nicknames
-                .entry(normalize_nickname_key(&key))
-                .or_insert(nickname);
+        // A nickname saved under an already-stable key wins; one saved under an
+        // older form of the same identity only fills the gap.
+        let mut nickname_entries: Vec<_> = config
+            .nicknames
+            .drain()
+            .map(|(key, nickname)| (normalize_nickname_key(&key), key, nickname))
+            .collect();
+        nickname_entries.sort_by(|left, right| {
+            (left.0 != left.1, &left.1).cmp(&(right.0 != right.1, &right.1))
+        });
+        for (key, _, nickname) in nickname_entries {
+            config.nicknames.entry(key).or_insert(nickname);
         }
         let original_count = config.nicknames.len();
         config
@@ -208,7 +213,30 @@ impl Config {
     }
 }
 
+/// The exact phone number a bare (scheme-less) handle names: digits and an
+/// optional leading `+`, with display punctuation removed. `None` for anything
+/// else. A missing `+` or country code is never supplied.
+pub fn bare_phone_number(value: &str) -> Option<String> {
+    let mut number = String::new();
+    for (index, character) in value.chars().enumerate() {
+        if character.is_ascii_digit() || (character == '+' && index == 0) {
+            number.push(character);
+        } else if !character.is_whitespace() && !"().-".contains(character) {
+            return None;
+        }
+    }
+    number
+        .chars()
+        .any(|character| character.is_ascii_digit())
+        .then_some(number)
+}
+
 fn normalize_nickname_key(key: &str) -> String {
+    if let Some(value) = key.strip_prefix("opaque:") {
+        return bare_phone_number(value)
+            .map(|number| format!("tel:{number}"))
+            .unwrap_or_else(|| key.to_owned());
+    }
     let Some(value) = key.strip_prefix("tel:") else {
         return key.to_owned();
     };
@@ -310,6 +338,48 @@ mod tests {
             config.nicknames.get("tel:+15550000009").map(String::as_str),
             Some("Maya")
         );
+    }
+
+    #[test]
+    fn a_bare_number_nickname_carries_over_unless_its_tel_form_has_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{"version":1,"nicknames":{
+                "opaque:+15550000031":"Bare only",
+                "opaque:+15550000032":"Bare loses",
+                "tel:+15550000032":"Tel wins",
+                "opaque:15550000033":"No plus",
+                "opaque:chat-1":"Not a number"
+            }}"#,
+        )
+        .unwrap();
+        let (config, warning) = Config::load(&path);
+        assert_eq!(warning, None);
+        let get = |key: &str| config.nicknames.get(key).map(String::as_str);
+        assert_eq!(get("tel:+15550000031"), Some("Bare only"));
+        assert_eq!(get("tel:+15550000032"), Some("Tel wins"));
+        // Exact only: the number without `+` is its own identity.
+        assert_eq!(get("tel:15550000033"), Some("No plus"));
+        assert_eq!(get("tel:+15550000033"), None);
+        assert_eq!(get("opaque:chat-1"), Some("Not a number"));
+        assert_eq!(config.nicknames.len(), 4);
+    }
+
+    #[test]
+    fn bare_phone_numbers_are_exact() {
+        assert_eq!(
+            bare_phone_number("+1 (555) 000-0001").as_deref(),
+            Some("+15550000001")
+        );
+        assert_eq!(
+            bare_phone_number("15550000001").as_deref(),
+            Some("15550000001")
+        );
+        for not_a_number in ["", "+", "1+5550000001", "+1555x0000001", "chat-1"] {
+            assert_eq!(bare_phone_number(not_a_number), None, "{not_a_number}");
+        }
     }
 
     #[test]
