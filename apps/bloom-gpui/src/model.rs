@@ -209,13 +209,11 @@ impl ClientModel {
         let changed = items != self.conversations;
         self.conversations = items;
         if let Some(selected) = &self.selected {
-            if let Some(conversation) = self
+            self.visible_title = self
                 .conversations
                 .iter()
                 .find(|conversation| &conversation.id == selected)
-            {
-                self.visible_title = Some(conversation.title.clone());
-            }
+                .map(|conversation| conversation.title.clone());
         }
         changed
     }
@@ -610,6 +608,36 @@ mod tests {
         assert_eq!(model.transcript[0].body, "Bob body");
         assert!(model.transcript[0].outgoing);
         assert!(!model.loading);
+    }
+
+    #[test]
+    fn conversations_refresh_clears_title_when_selected_disappears() {
+        let alice = conversation("alice@example.invalid", "Alice");
+        let bob = conversation("bob@example.invalid", "Bob");
+        let alice_id = alice.id.clone();
+        let mut model = ClientModel::default();
+        assert!(model.apply_snapshot(snapshot(
+            1,
+            vec![alice.clone(), bob.clone()],
+            Some(alice_id.clone()),
+            Vec::new(),
+        )));
+        assert_eq!(model.visible_title.as_deref(), Some("Alice"));
+
+        assert!(model.apply_conversations(std::slice::from_ref(&bob)));
+        assert_eq!(model.visible_title, None);
+        assert_eq!(model.selected, Some(alice_id.clone()));
+
+        assert!(model.apply_snapshot(snapshot(
+            2,
+            vec![alice.clone(), bob.clone()],
+            Some(alice_id.clone()),
+            Vec::new(),
+        )));
+        assert_eq!(model.visible_title.as_deref(), Some("Alice"));
+        // Re-applying the list a snapshot just established is not a change.
+        model.apply_conversations(&[alice, bob]);
+        assert_eq!(model.visible_title.as_deref(), Some("Alice"));
     }
 
     #[test]
