@@ -1,22 +1,13 @@
-use super::{conversations::merge_conversation, EncryptedStore, IdentityConflictKind, StoreError};
+use super::stable_conversation_id as stable_id;
+use super::{
+    conversations::list_all_conversations, conversations::merge_conversation, EncryptedStore,
+    IdentityConflictKind, StoreError,
+};
 use bloom_domain::{
     Conversation, ConversationId, ConversationKind, Handle, HandleKind, Participant,
 };
 use rusqlite::params;
 use std::collections::{BTreeMap, BTreeSet};
-
-fn stable_id(id: &ConversationId) -> Result<String, StoreError> {
-    serde_json::to_string(id).map_err(|_| StoreError::Schema)
-}
-
-fn stored_conversations(
-    connection: &rusqlite::Connection,
-) -> Result<Vec<Conversation>, StoreError> {
-    let mut statement = connection.prepare("SELECT data FROM conversations")?;
-    let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
-    rows.map(|row| serde_json::from_slice(&row?).map_err(|_| StoreError::Schema))
-        .collect()
-}
 
 fn write_conversation(
     tx: &rusqlite::Transaction<'_>,
@@ -39,7 +30,7 @@ pub fn reconcile_direct_conversation(
     store: &mut EncryptedStore,
     incoming: &Conversation,
 ) -> Result<(Conversation, usize), StoreError> {
-    let records = stored_conversations(&store._connection)?;
+    let records = list_all_conversations(store)?;
     reconcile_direct_conversation_with_records(store, incoming, &records)
 }
 
@@ -144,23 +135,7 @@ fn reconcile_direct_conversation_with_records(
                 .map(|(index, _)| index)
         })
         .or_else(|| candidates.iter().position(|row| row.id == incoming.id))
-        .unwrap_or_else(|| {
-            candidates
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, row)| {
-                    (
-                        if row.created_at == 0 {
-                            i64::MAX
-                        } else {
-                            row.created_at
-                        },
-                        row.id.value(),
-                    )
-                })
-                .map(|(index, _)| index)
-                .unwrap_or(0)
-        });
+        .expect("incoming row is always a candidate");
     let mut canonical = candidates
         .get(canonical_index)
         .cloned()
@@ -263,7 +238,7 @@ pub fn identity_conflict_block_ids(
     store: &EncryptedStore,
     incoming: &Conversation,
 ) -> Result<Vec<ConversationId>, StoreError> {
-    let records = stored_conversations(&store._connection)?;
+    let records = list_all_conversations(store)?;
     let mut ids = BTreeMap::<String, ConversationId>::new();
     ids.insert(stable_id(&incoming.id)?, incoming.id.clone());
     // Two passes: the matched rows, then any canonical row aliasing them.
@@ -307,7 +282,7 @@ pub fn identity_conflict_shape(
         keys.dedup();
         keys
     }
-    let records = stored_conversations(&store._connection)?;
+    let records = list_all_conversations(store)?;
     let exact = records.iter().find(|row| row.id == incoming.id);
     let via_alias = records
         .iter()
@@ -494,7 +469,7 @@ fn id_named_peer(id: &ConversationId) -> Option<String> {
 pub fn reconcile_stored_direct_conversations(
     store: &mut EncryptedStore,
 ) -> Result<usize, StoreError> {
-    let rows = stored_conversations(&store._connection)?;
+    let rows = list_all_conversations(store)?;
     let mut groups = BTreeMap::<(String, String), Vec<Conversation>>::new();
     for row in &rows {
         let Some(handle) = direct_handle(row) else {
@@ -537,7 +512,7 @@ pub fn reconcile_stored_direct_conversations(
 /// identifiers, so it is safe to log.
 pub fn unlinked_phone_forms(store: &EncryptedStore) -> Result<usize, StoreError> {
     let mut keys_by_transport: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for row in stored_conversations(&store._connection)? {
+    for row in list_all_conversations(store)? {
         let Some(key) = direct_handle(&row).and_then(handle_key) else {
             continue;
         };
@@ -838,7 +813,7 @@ mod tests {
             );
         }
         // Both rows stay stored; the listing shows the one canonical thread.
-        assert_eq!(stored_conversations(&store._connection).unwrap().len(), 2);
+        assert_eq!(list_all_conversations(&store).unwrap().len(), 2);
         let rows = super::super::conversations::list_conversations(&store).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, first.id);
@@ -960,7 +935,7 @@ mod tests {
             super::super::conversations::upsert_conversation(&mut store, &stored).unwrap();
             let error = reconcile_direct_conversation(&mut store, &incoming).unwrap_err();
             assert_eq!(error.to_string(), conflict, "{label}");
-            let rows = stored_conversations(&store._connection).unwrap();
+            let rows = list_all_conversations(&store).unwrap();
             assert_eq!(rows, vec![stored], "{label}: stored row unchanged");
         }
     }

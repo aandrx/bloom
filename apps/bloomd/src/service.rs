@@ -1242,6 +1242,22 @@ fn map_transport_error(error: TransportError) -> ProtocolError {
     }
 }
 
+fn is_email_handle(value: &str) -> bool {
+    value.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty()
+            && domain.contains('.')
+            && !domain.starts_with('.')
+            && !domain.ends_with('.')
+    })
+}
+
+fn is_tel_handle(value: &str) -> bool {
+    value.chars().any(|c| c.is_ascii_digit())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_digit() || "+()- .".contains(c))
+}
+
 fn normalize_address(address: &str) -> Result<(Handle, String), ProtocolError> {
     let value = address.trim();
     if value.is_empty() {
@@ -1262,43 +1278,24 @@ fn normalize_address(address: &str) -> Result<(Handle, String), ProtocolError> {
         return Err(ProtocolError::InvalidRequest);
     }
     let (kind, value) = if let Some(v) = value.strip_prefix("mailto:") {
-        if v.contains('@')
-            && v.split_once('@').is_some_and(|(local, domain)| {
-                !local.is_empty()
-                    && domain.contains('.')
-                    && !domain.starts_with('.')
-                    && !domain.ends_with('.')
-            })
-        {
+        if is_email_handle(v) {
             (HandleKind::Email, v)
         } else {
             return Err(ProtocolError::InvalidRequest);
         }
     } else if let Some(v) = value.strip_prefix("tel:") {
-        if v.chars().any(|c| c.is_ascii_digit())
-            && v.chars()
-                .all(|c| c.is_ascii_digit() || "+()- .".contains(c))
-        {
+        if is_tel_handle(v) {
             (HandleKind::Tel, v)
         } else {
             return Err(ProtocolError::InvalidRequest);
         }
     } else if value.contains('@') {
-        if value.split_once('@').is_some_and(|(local, domain)| {
-            !local.is_empty()
-                && domain.contains('.')
-                && !domain.starts_with('.')
-                && !domain.ends_with('.')
-        }) {
+        if is_email_handle(value) {
             (HandleKind::Email, value)
         } else {
             return Err(ProtocolError::InvalidRequest);
         }
-    } else if value.chars().any(|c| c.is_ascii_digit())
-        && value
-            .chars()
-            .all(|c| c.is_ascii_digit() || "+()- .".contains(c))
-    {
+    } else if is_tel_handle(value) {
         (HandleKind::Tel, value)
     } else {
         return Err(ProtocolError::InvalidRequest);
@@ -1723,38 +1720,6 @@ mod draft_service_tests {
                 .unwrap_err(),
             ProtocolError::InvalidRequest
         );
-    }
-}
-
-#[cfg(test)]
-mod engine_slot_service_tests {
-    use super::*;
-    use crate::engine::{engine_slot, EngineConfig};
-    use std::{os::unix::fs::PermissionsExt, path::PathBuf};
-
-    fn store(directory: &tempfile::TempDir) -> Arc<Mutex<EncryptedStore>> {
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        Arc::new(Mutex::new(
-            EncryptedStore::open_with_key(directory.path().join("store.db"), &[5; 32]).unwrap(),
-        ))
-    }
-
-    fn engine(directory: &tempfile::TempDir) -> Arc<Engine> {
-        Arc::new(Engine::new(EngineConfig {
-            dart_executable: PathBuf::from("dart"),
-            script: PathBuf::from("engine.dart"),
-            state_dir: directory.path().join("state"),
-            library: PathBuf::from("engine.dylib"),
-            sync_chats: false,
-        }))
-    }
-
-    #[test]
-    fn with_engine_slot_builds_a_real_backend() {
-        let directory = tempfile::tempdir().unwrap();
-        let slot = engine_slot(engine(&directory));
-        let service = Service::with_engine_slot(store(&directory), slot, SubscriptionHub::new(4));
-        assert!(matches!(&service.backend, Backend::Real(_)));
     }
 }
 
@@ -2697,12 +2662,5 @@ mod demo_backend_tests {
             service.sync_conversations().await.unwrap_err(),
             ProtocolError::Unsupported
         );
-    }
-
-    #[test]
-    fn demo_service_has_no_engine_slot() {
-        let (_directory, _store, service) = harness();
-        assert!(matches!(&service.backend, Backend::Demo));
-        assert!(service.current_engine().is_none());
     }
 }

@@ -143,7 +143,6 @@ struct ReadFrameContext {
     pending: Arc<Pending>,
     sync_waiters: SyncWaiters,
     attachment_waiters: AttachmentWaiters,
-    sync_events: Arc<tokio::sync::Mutex<()>>,
     id: TransportId,
     generation: u64,
     my_handles: Arc<Mutex<Vec<String>>>,
@@ -171,7 +170,6 @@ pub struct Engine {
     /// Whether the sidecar advertises multi-recipient send frames.
     recipient_lists_supported: Arc<AtomicBool>,
     sync_waiters: SyncWaiters,
-    sync_events: Arc<tokio::sync::Mutex<()>>,
     sync_lock: tokio::sync::Mutex<()>,
     sync_timeout: Duration,
     attachment_waiters: AttachmentWaiters,
@@ -205,7 +203,6 @@ impl Engine {
             my_handles: Arc::new(Mutex::new(Vec::new())),
             recipient_lists_supported: Arc::new(AtomicBool::new(false)),
             sync_waiters: Arc::new(Mutex::new(HashMap::new())),
-            sync_events: Arc::new(tokio::sync::Mutex::new(())),
             sync_lock: tokio::sync::Mutex::new(()),
             sync_timeout: Duration::from_secs(120),
             attachment_waiters: Arc::new(Mutex::new(HashMap::new())),
@@ -598,7 +595,6 @@ impl Engine {
         let pending = self.pending.clone();
         let sync_waiters = self.sync_waiters.clone();
         let attachment_waiters = self.attachment_waiters.clone();
-        let sync_events = self.sync_events.clone();
         let generation = self.generation;
         let started = self.started.clone();
         let stdin = self.stdin.clone();
@@ -615,7 +611,6 @@ impl Engine {
                     pending,
                     sync_waiters,
                     attachment_waiters,
-                    sync_events,
                     id,
                     generation,
                     my_handles,
@@ -802,7 +797,6 @@ async fn process_frames(stdout: tokio::process::ChildStdout, context: ReadFrameC
         pending,
         sync_waiters,
         attachment_waiters,
-        sync_events,
         id,
         generation,
         my_handles: my_handles_store,
@@ -1003,7 +997,6 @@ async fn process_frames(stdout: tokio::process::ChildStdout, context: ReadFrameC
             }
             Some("shutdown_ack") => {}
             Some("sync_result") => {
-                let _guard = sync_events.lock().await;
                 let request_id = frame.get("request_id").and_then(Value::as_u64);
                 let status = frame.get("status").and_then(Value::as_str);
                 let count = frame
@@ -1076,7 +1069,6 @@ async fn process_frames(stdout: tokio::process::ChildStdout, context: ReadFrameC
                 }
             }
             Some("conversation") => {
-                let _guard = sync_events.lock().await;
                 match map_conversation(frame.get("conversation"), &my_handles, &id) {
                     Some(event) => {
                         if outgoing.send(event).await.is_err() {
@@ -1300,6 +1292,29 @@ fn envelope_sender(inst: &Value) -> Result<Handle, SkipReason> {
         .and_then(Value::as_str)
         .ok_or(SkipReason::MissingSender)?;
     handle_from(sender).ok_or(SkipReason::InvalidIdentity)
+}
+
+fn map_participants(list: Option<&Value>, my_handles: &[String]) -> (Vec<Participant>, usize) {
+    let mut participants = Vec::new();
+    let mut remote = 0usize;
+    if let Some(list) = list.and_then(Value::as_array) {
+        for entry in list {
+            let Some(raw) = entry.as_str() else { continue };
+            let Some(handle) = handle_from(raw) else {
+                continue;
+            };
+            let is_me = my_handles.iter().any(|mine| mine == raw);
+            if !is_me {
+                remote += 1;
+            }
+            participants.push(Participant {
+                handle,
+                display_name: None,
+                is_me,
+            });
+        }
+    }
+    (participants, remote)
 }
 
 /// Reaction kinds this mapper has evidence for. Anything else, including a
@@ -1530,29 +1545,11 @@ fn map_inbound_with_sequence(
     let message_id =
         MessageId::new(id.clone(), message_id).map_err(|_| SkipReason::InvalidIdentity)?;
 
-    let mut participants = Vec::new();
-    let mut remote_participants = 0usize;
-    if let Some(list) = inst
-        .get("conversation")
-        .and_then(|conversation| conversation.get("participants"))
-        .and_then(Value::as_array)
-    {
-        for entry in list {
-            let Some(raw) = entry.as_str() else { continue };
-            let Some(handle) = handle_from(raw) else {
-                continue;
-            };
-            let is_me = my_handles.iter().any(|mine| mine == raw);
-            if !is_me {
-                remote_participants += 1;
-            }
-            participants.push(Participant {
-                handle,
-                display_name: None,
-                is_me,
-            });
-        }
-    }
+    let (mut participants, mut remote_participants) = map_participants(
+        inst.get("conversation")
+            .and_then(|conversation| conversation.get("participants")),
+        my_handles,
+    );
     if participants.is_empty() {
         participants.push(Participant {
             handle: sender_handle.clone(),
@@ -1632,20 +1629,7 @@ pub fn map_conversation(
         .map(str::trim)
         .filter(|title| !title.is_empty())
         .map(str::to_owned);
-    let mut participants = Vec::new();
-    if let Some(raw) = value.get("participants").and_then(Value::as_array) {
-        for entry in raw {
-            let Some(text) = entry.as_str() else { continue };
-            let Some(handle) = handle_from(text) else {
-                continue;
-            };
-            participants.push(Participant {
-                handle,
-                display_name: None,
-                is_me: my_handles.iter().any(|mine| mine == text),
-            });
-        }
-    }
+    let (participants, _) = map_participants(value.get("participants"), my_handles);
     let is_group = value
         .get("is_group")
         .and_then(Value::as_bool)
@@ -1976,11 +1960,6 @@ mod tests {
         ]));
         let message = mapped_message(&value);
         assert_eq!(first_attachment(&message).fetch_token(), Some(TOKEN));
-        assert_eq!(
-            first_attachment(&message).fetch_token(),
-            Some(TOKEN),
-            "only the first attachment is checked here"
-        );
         let second = Message::new(
             message.id().clone(),
             message.conversation_id().clone(),

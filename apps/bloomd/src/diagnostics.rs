@@ -9,14 +9,3 @@ pub fn enabled() -> bool {
 pub fn elapsed_micros(start: std::time::Instant) -> u128 {
     start.elapsed().as_micros()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn elapsed_time_is_monotonic_nonnegative() {
-        let start = std::time::Instant::now();
-        assert!(elapsed_micros(start) < 1_000_000);
-    }
-}

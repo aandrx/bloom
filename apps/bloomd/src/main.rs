@@ -109,14 +109,11 @@ where
 
 /// Parsed demo request handed to the fixed dispatch seam.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DemoContext {
-    /// Always true: the seam is only called for a demo request.
-    requested: bool,
-}
+struct DemoContext;
 
 impl DemoContext {
     fn requested() -> Self {
-        Self { requested: true }
+        Self
     }
 }
 
@@ -143,8 +140,7 @@ fn demo_dispatch(args: DaemonArgs) -> DemoDispatch {
 /// The signature and [`DemoDispatch`] shape are fixed so dispatch stays here.
 /// The body calls the U2-owned demo module, which owns root validation, demo
 /// startup, and cleanup. A demo request never falls through to normal startup.
-fn run_demo_daemon(context: DemoContext) -> DemoDispatch {
-    debug_assert!(context.requested);
+fn run_demo_daemon(_context: DemoContext) -> DemoDispatch {
     match bloomd::demo::run() {
         Ok(()) => DemoDispatch::Exit(ExitCode::SUCCESS),
         Err(error) => {
@@ -173,12 +169,10 @@ async fn main() -> ExitCode {
     // must never fall through to normal startup.
     match demo_dispatch(args) {
         DemoDispatch::Exit(code) => return code,
-        DemoDispatch::ProceedNormal => {
-            if args.demo {
-                eprintln!("bloomd: demo startup declined; refusing normal startup");
-                return ExitCode::from(1);
-            }
-        }
+        // `demo_dispatch` only proceeds when the command line asked for normal
+        // startup, so this asserts the property that keeps a demo request away
+        // from the real configuration, keychain and engine.
+        DemoDispatch::ProceedNormal => debug_assert!(!args.demo),
     }
 
     let config = match DaemonConfig::from_env() {

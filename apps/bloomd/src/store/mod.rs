@@ -28,6 +28,7 @@ pub use messages::{
 };
 pub(crate) use messages::{history_for_conversation, remap_message};
 
+use bloom_domain::{ConversationId, MessageId};
 use bloom_secrets::{SecretStore, SecretStoreError};
 use rusqlite::{Connection, OpenFlags};
 use std::{
@@ -36,6 +37,14 @@ use std::{
     path::{Path, PathBuf},
 };
 use zeroize::Zeroize;
+
+fn stable_conversation_id(id: &ConversationId) -> Result<String, StoreError> {
+    serde_json::to_string(id).map_err(|_| StoreError::Schema)
+}
+
+fn stable_message_id(id: &MessageId) -> Result<String, StoreError> {
+    serde_json::to_string(id).map_err(|_| StoreError::Schema)
+}
 
 const KEY_BYTES: usize = 32;
 const STORE_KEY_NAME: &str = "bloomd.sqlite.v1";

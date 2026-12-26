@@ -1,10 +1,6 @@
-use super::{EncryptedStore, StoreError};
+use super::{stable_conversation_id as stable_id, EncryptedStore, StoreError};
 use bloom_domain::{Conversation, ConversationId};
 use rusqlite::{params, OptionalExtension};
-
-fn stable_id(id: &ConversationId) -> Result<String, StoreError> {
-    serde_json::to_string(id).map_err(|_| StoreError::Schema)
-}
 
 pub fn upsert_conversation(
     store: &mut EncryptedStore,

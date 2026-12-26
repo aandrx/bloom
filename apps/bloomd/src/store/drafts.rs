@@ -290,18 +290,7 @@ pub fn save_draft(
     let revision = valid_revision(revision)?;
     let updated_at = valid_updated_at(updated_at)?;
     let data = encode_draft(draft)?;
-    let tx = store._connection.transaction()?;
-    clear_stale_new_chat_identity(&tx, key)?;
-    if let Some(stored) = current_revision(&tx, key)? {
-        if revision <= stored {
-            tx.commit()?;
-            return Ok(DraftWriteOutcome::Stale);
-        }
-    }
-    let rowid = apply_write(&tx, key, revision, updated_at, Some(&data), false)?;
-    prune_drafts(&tx, key.transport(), updated_at, Some(rowid))?;
-    tx.commit()?;
-    Ok(DraftWriteOutcome::Applied)
+    write_draft(store, key, revision, updated_at, Some(&data), false)
 }
 
 /// Delete a draft by writing a tombstone. A missing key can receive a tombstone.
@@ -319,6 +308,17 @@ pub fn delete_draft(
     }
     let revision = valid_revision(revision)?;
     let updated_at = valid_updated_at(updated_at)?;
+    write_draft(store, key, revision, updated_at, None, true)
+}
+
+fn write_draft(
+    store: &mut EncryptedStore,
+    key: &DraftKey,
+    revision: i64,
+    updated_at: i64,
+    data: Option<&[u8]>,
+    deleted: bool,
+) -> Result<DraftWriteOutcome, StoreError> {
     let tx = store._connection.transaction()?;
     clear_stale_new_chat_identity(&tx, key)?;
     if let Some(stored) = current_revision(&tx, key)? {
@@ -327,7 +327,7 @@ pub fn delete_draft(
             return Ok(DraftWriteOutcome::Stale);
         }
     }
-    let rowid = apply_write(&tx, key, revision, updated_at, None, true)?;
+    let rowid = apply_write(&tx, key, revision, updated_at, data, deleted)?;
     prune_drafts(&tx, key.transport(), updated_at, Some(rowid))?;
     tx.commit()?;
     Ok(DraftWriteOutcome::Applied)
@@ -440,10 +440,10 @@ fn stored_is_corrupt(
     if !owners_match {
         return true;
     }
-    match stored.deleted {
-        1 => stored.data.is_some(),
-        0 => stored.data.is_none(),
-        _ => true,
+    if stored.deleted == 1 {
+        stored.data.is_some()
+    } else {
+        stored.data.is_none()
     }
 }
 
@@ -497,7 +497,6 @@ pub fn load_draft(
             )
             .optional()?,
     };
-    let captured_revision = stored.as_ref().map(|stored| stored.revision.max(0));
     prune_drafts(&tx, &transport, now, None)?;
     let Some(stored) = stored else {
         tx.commit()?;
@@ -507,8 +506,8 @@ pub fn load_draft(
             corrupt_deleted: false,
         });
     };
-    let revision_floor_i64 = captured_revision.unwrap_or(0);
-    let revision_floor = u64::try_from(revision_floor_i64).unwrap_or(0);
+    let revision_floor_i64 = stored.revision.max(0);
+    let revision_floor = revision_floor_i64 as u64;
     let survived: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM drafts WHERE rowid=?1)",
         params![stored.rowid],
@@ -527,7 +526,7 @@ pub fn load_draft(
     } else {
         now
     };
-    if stored_is_corrupt(key, expected_conversation_owner.as_deref(), &stored) {
+    let corrupt_draft = |tx: Transaction<'_>| -> Result<DraftLoad, StoreError> {
         tombstone(
             &tx,
             key,
@@ -536,11 +535,14 @@ pub fn load_draft(
             tombstone_updated_at,
         )?;
         tx.commit()?;
-        return Ok(DraftLoad {
+        Ok(DraftLoad {
             draft: None,
             revision_floor,
             corrupt_deleted: true,
-        });
+        })
+    };
+    if stored_is_corrupt(key, expected_conversation_owner.as_deref(), &stored) {
+        return corrupt_draft(tx);
     }
     if stored.deleted != 0 {
         tx.commit()?;
@@ -551,34 +553,10 @@ pub fn load_draft(
         });
     }
     let Some(data) = stored.data.as_deref() else {
-        tombstone(
-            &tx,
-            key,
-            stored.rowid,
-            revision_floor_i64,
-            tombstone_updated_at,
-        )?;
-        tx.commit()?;
-        return Ok(DraftLoad {
-            draft: None,
-            revision_floor,
-            corrupt_deleted: true,
-        });
+        return corrupt_draft(tx);
     };
     let Some(draft) = decode_draft(data) else {
-        tombstone(
-            &tx,
-            key,
-            stored.rowid,
-            revision_floor_i64,
-            tombstone_updated_at,
-        )?;
-        tx.commit()?;
-        return Ok(DraftLoad {
-            draft: None,
-            revision_floor,
-            corrupt_deleted: true,
-        });
+        return corrupt_draft(tx);
     };
     tx.commit()?;
     Ok(DraftLoad {

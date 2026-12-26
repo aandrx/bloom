@@ -1,4 +1,4 @@
-use super::{EncryptedStore, StoreError};
+use super::{stable_conversation_id, stable_message_id as stable_id, EncryptedStore, StoreError};
 use bloom_domain::{ConversationId, Handle, Message, MessageId, MessagePart, Reaction};
 use rusqlite::{params, OptionalExtension};
 use std::collections::HashSet;
@@ -45,14 +45,6 @@ pub struct MutationTarget<'a> {
     pub sender: &'a Handle,
     pub part: u64,
     pub at: i64,
-}
-
-fn stable_id(id: &MessageId) -> Result<String, StoreError> {
-    serde_json::to_string(id).map_err(|_| StoreError::Schema)
-}
-
-fn stable_conversation_id(id: &ConversationId) -> Result<String, StoreError> {
-    serde_json::to_string(id).map_err(|_| StoreError::Schema)
 }
 
 /// Upserts a message scoped by its transport-aware MessageId. Conversation summaries and
@@ -419,9 +411,6 @@ pub fn search_messages_with_participant(
         return Ok(Vec::new());
     }
     let query_lower = query.to_lowercase();
-    if query_lower.is_empty() {
-        return Ok(Vec::new());
-    }
 
     // Resolve current canonical membership once, from metadata only. Retired rows
     // are excluded by `list_conversations`, so an alias-only participant cannot

@@ -1,15 +1,11 @@
-use super::{EncryptedStore, StoreError};
+use super::{
+    stable_conversation_id as conversation_id, stable_message_id as message_id, EncryptedStore,
+    StoreError,
+};
 use bloom_domain::{Conversation, ConversationId, DeliveryState, Message, MessageId};
 use rusqlite::{params, OptionalExtension};
 
 pub use super::messages::MessageUpsertOutcome;
-
-fn conversation_id(id: &ConversationId) -> Result<String, StoreError> {
-    serde_json::to_string(id).map_err(|_| StoreError::Schema)
-}
-fn message_id(id: &MessageId) -> Result<String, StoreError> {
-    serde_json::to_string(id).map_err(|_| StoreError::Schema)
-}
 
 /// Preserve mutation state accepted from edit, unsend, and reaction updates when a
 /// normal message replay arrives without it. Identity, delivery, sender, creation

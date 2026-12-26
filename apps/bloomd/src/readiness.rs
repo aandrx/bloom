@@ -323,20 +323,6 @@ impl Readiness {
         });
     }
 
-    /// Record shutdown without opening the gate.
-    pub fn stopped(&self) {
-        self.mutate(|state| {
-            if state.phase == ReadinessPhase::Stopped && !state.can_send && !state.engine_ready {
-                return false;
-            }
-            state.phase = ReadinessPhase::Stopped;
-            state.outcome = None;
-            state.can_send = false;
-            state.engine_ready = false;
-            true
-        });
-    }
-
     fn mutate(
         &self,
         change: impl FnOnce(&mut ReadinessSnapshot) -> bool,
