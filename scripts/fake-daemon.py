@@ -44,6 +44,8 @@ SESSION_STATE = os.environ.get("BLOOM_FAKE_SESSION_STATE", "active")
 LONG_TITLE = os.environ.get("BLOOM_FAKE_LONG_TITLE") == "1"
 SUBSCRIBERS: set[socket.socket] = set()
 SUBSCRIBERS_LOCK = threading.Lock()
+WRITE_LOCKS: dict[socket.socket, threading.Lock] = {}
+WRITE_LOCKS_LOCK = threading.Lock()
 DRAFTS: dict[tuple, dict] = {}
 DRAFTS_LOCK = threading.Lock()
 
@@ -74,6 +76,13 @@ def frame(payload: dict) -> bytes:
         if len(body) > MAX_FRAME:
             raise ValueError("oversized response fallback")
     return bytes([PROTOCOL_VERSION]) + struct.pack(">I", len(body)) + body
+
+
+def write(conn: socket.socket, payload: dict) -> None:
+    with WRITE_LOCKS_LOCK:
+        lock = WRITE_LOCKS.setdefault(conn, threading.Lock())
+    with lock:
+        conn.sendall(frame(payload))
 
 
 def read_frame(conn: socket.socket) -> dict | None:
@@ -549,9 +558,9 @@ def serve_client(conn: socket.socket) -> None:
 
         if op in ("draft_save", "draft_load", "draft_delete"):
             response = handle_draft(op, kind)
-            conn.sendall(frame({"request_id": request_id, "response": response}))
+            write(conn, {"request_id": request_id, "response": response})
         elif op == "readiness":
-            conn.sendall(frame({
+            write(conn, {
                 "request_id": request_id,
                 "response": {
                     "result": "readiness",
@@ -567,7 +576,7 @@ def serve_client(conn: socket.socket) -> None:
                         "bounded_error": None,
                     },
                 },
-            }))
+            })
         elif op == "sync_conversations":
             if os.environ.get("BLOOM_FAKE_MISSED_MESSAGE") == "1":
                 # A stored phone message with no live Message event: the sidebar
@@ -583,38 +592,38 @@ def serve_client(conn: socket.socket) -> None:
                 # event: the /sync response alone must refresh the open thread.
             else:
                 push_all({"event": "conversations_changed"})
-            conn.sendall(frame({
+            write(conn, {
                 "request_id": request_id,
                 "response": {
                     "result": "conversation_sync",
                     "status": "complete",
                     "conversations": len(CONVERSATIONS),
                 },
-            }))
+            })
         elif op == "list_conversations":
-            conn.sendall(frame({"request_id": request_id, "response": {"result": "conversations", "conversations": CONVERSATIONS}}))
+            write(conn, {"request_id": request_id, "response": {"result": "conversations", "conversations": CONVERSATIONS}})
         elif op == "message_context":
             limit = kind.get("limit")
             if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
-                conn.sendall(frame({"request_id": request_id, "response": {"result": "error", "error": "invalid_request"}}))
+                write(conn, {"request_id": request_id, "response": {"result": "error", "error": "invalid_request"}})
                 continue
             requested = kind.get("conversation_id", {})
             selected = message_context(requested, kind.get("message_id", {}), limit)
             if selected is None:
-                conn.sendall(frame({"request_id": request_id, "response": {"result": "error", "error": "not_found"}}))
+                write(conn, {"request_id": request_id, "response": {"result": "error", "error": "not_found"}})
                 continue
-            conn.sendall(frame({"request_id": request_id, "response": {"result": "message_context", "messages": selected}}))
+            write(conn, {"request_id": request_id, "response": {"result": "message_context", "messages": selected}})
         elif op == "search_messages":
             limit = kind.get("limit", 0)
             if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
-                conn.sendall(frame({"request_id": request_id, "response": {"result": "error", "error": "invalid_request"}}))
+                write(conn, {"request_id": request_id, "response": {"result": "error", "error": "invalid_request"}})
                 continue
             try:
                 hits = search_messages(kind.get("query"), limit, kind.get("participant"))
             except ValueError:
-                conn.sendall(frame({"request_id": request_id, "response": {"result": "error", "error": "unsupported"}}))
+                write(conn, {"request_id": request_id, "response": {"result": "error", "error": "unsupported"}})
                 continue
-            conn.sendall(frame({"request_id": request_id, "response": {"result": "search_results", "hits": hits}}))
+            write(conn, {"request_id": request_id, "response": {"result": "search_results", "hits": hits}})
         elif op == "history":
             key = kind.get("conversation_id", {}).get("value", "")
             messages = HISTORY.get(key, [])
@@ -631,26 +640,31 @@ def serve_client(conn: socket.socket) -> None:
                 messages = older
             elif isinstance(limit, int):
                 messages = messages[-limit:]
-            conn.sendall(frame({"request_id": request_id, "response": {"result": "history", "messages": messages}}))
+            write(conn, {"request_id": request_id, "response": {"result": "history", "messages": messages}})
         elif op == "send" or op == "start_conversation":
-            conn.sendall(frame({"request_id": request_id, "response": {"result": "send", "message_id": cid("sent-1")}}))
+            write(conn, {"request_id": request_id, "response": {"result": "send", "message_id": cid("sent-1")}})
             push(conn, {
                 "event": "message",
                 "conversation_id": cid("weekend@example.invalid"),
                 "message": message("weekend@example.invalid", "sent-1", int(time.time() * 1000), "Yes, see you then.", True),
             })
         elif op == "subscribe":
-            conn.sendall(frame({"request_id": request_id, "response": {"result": "subscribed"}}))
-            conn.sendall(frame({"event": {"event": "session", "state": SESSION_STATE}}))
-            with SUBSCRIBERS_LOCK:
-                SUBSCRIBERS.add(conn)
+            with WRITE_LOCKS_LOCK:
+                writer = WRITE_LOCKS.setdefault(conn, threading.Lock())
+            with writer:
+                with SUBSCRIBERS_LOCK:
+                    SUBSCRIBERS.add(conn)
+                conn.sendall(
+                    frame({"request_id": request_id, "response": {"result": "subscribed"}})
+                    + frame({"event": {"event": "session", "state": SESSION_STATE}})
+                )
             while True:
                 time.sleep(1)
 
 
 def push(conn: socket.socket, event: dict) -> None:
     try:
-        conn.sendall(frame({"event": event}))
+        write(conn, {"event": event})
     except OSError:
         pass
 
