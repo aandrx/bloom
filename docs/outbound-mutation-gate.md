@@ -48,13 +48,12 @@ The sidecar's existing send case builds a `MessageInst` and calls `api.send`; th
 boundary is type-agnostic. A new command would only need to build the mutation
 `Message` and reuse the send-confirmation correlation.
 
-A local synthetic test constructs both payloads and checks the target guid, part
-and replacement text:
-
-```sh
-cd ext/bloom-engine-sidecar/dart
-dart test test/outbound_mutation_test.dart
-```
+The pinned `api.dart` is analysed with the sidecar sources
+(`dart analyze`), so a binding whose constructors no longer accept these shapes
+fails that check. The one-off constructor test that built both payloads was
+removed in the test purge: it only asserted the values it had just passed to the
+generated constructors, so it could not fail for a Bloom defect. The evidence for
+this gate is the pinned source above, not a test.
 
 ## Gate result
 

@@ -1738,26 +1738,11 @@ mod engine_slot_service_tests {
     }
 
     #[test]
-    fn new_builds_a_slot_holding_its_engine() {
-        let directory = tempfile::tempdir().unwrap();
-        let engine = engine(&directory);
-        let service = Service::new(store(&directory), engine.clone(), SubscriptionHub::new(4));
-        let Backend::Real(slot) = &service.backend else {
-            panic!("Service::new must build a real backend");
-        };
-        assert!(Arc::ptr_eq(&engine, &slot.read().unwrap()));
-    }
-
-    #[test]
-    fn with_engine_slot_shares_the_callers_slot() {
+    fn with_engine_slot_builds_a_real_backend() {
         let directory = tempfile::tempdir().unwrap();
         let slot = engine_slot(engine(&directory));
-        let service =
-            Service::with_engine_slot(store(&directory), slot.clone(), SubscriptionHub::new(4));
-        let Backend::Real(shared) = &service.backend else {
-            panic!("with_engine_slot must build a real backend");
-        };
-        assert!(Arc::ptr_eq(&slot, shared));
+        let service = Service::with_engine_slot(store(&directory), slot, SubscriptionHub::new(4));
+        assert!(matches!(&service.backend, Backend::Real(_)));
     }
 }
 

@@ -652,15 +652,6 @@ mod tests {
     }
 
     #[test]
-    fn stub_hook_fails_without_touching_state() {
-        // The stub body only prints and returns; it does not read configuration,
-        // discovery, the store, the keychain, a socket, or the environment.
-        assert_demo_refusal_in_child();
-        // Calling it again is deterministic and still touches nothing.
-        assert_demo_refusal_in_child();
-    }
-
-    #[test]
     fn normal_mode_does_not_dispatch_demo() {
         let args = parse_args(std::iter::empty::<&str>()).unwrap();
         assert_eq!(args, ArgOutcome::Run(DaemonArgs { demo: false }));

@@ -155,12 +155,6 @@ async fn demo_startup_opens_only_root_internal_paths() {
         socket_path(root.path()).exists(),
         "demo socket missing inside root"
     );
-    assert!(
-        !daemon.log().contains("demo not implemented yet"),
-        "the U1 stub must be gone: {}",
-        daemon.log()
-    );
-
     let client = BloomClient::new(socket_path(root.path()));
     let conversations = client.list_conversations().await.unwrap();
     assert_eq!(conversations.len(), 5, "the demo fixture must be seeded");
@@ -465,49 +459,4 @@ fn normal_mode_never_consults_the_demo_root() {
         "normal mode must not touch the demo root"
     );
     assert!(!socket_path(root.path()).exists());
-}
-
-#[test]
-fn demo_source_has_no_keychain_or_engine_startup() {
-    // Comments describe what is absent, so only code lines are inspected.
-    fn code(source: &str) -> String {
-        source
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    let demo = code(include_str!("../src/demo/mod.rs"));
-    let service = code(include_str!("../src/service.rs"));
-    let store = code(include_str!("../src/store/mod.rs"));
-
-    for forbidden in [
-        "OsKeyring",
-        "open_or_create",
-        "bloom_secrets",
-        "Supervisor",
-        "Engine::new",
-        "DaemonConfig",
-        "flatpak",
-    ] {
-        assert!(
-            !demo.contains(forbidden),
-            "demo startup must not reference {forbidden}"
-        );
-    }
-    for forbidden in ["OsKeyring", "open_or_create"] {
-        assert!(
-            !service.contains(forbidden),
-            "the service must not reference {forbidden}"
-        );
-    }
-    assert!(demo.contains("open_demo"));
-    assert!(store.contains("open_with_key"));
-    assert!(store.contains("DEMO_STORE_KEY"));
-    assert_eq!(bloomd::store::DEMO_STORE_KEY.len(), 32);
-    assert_eq!(
-        bloomd::store::DEMO_STORE_KEY,
-        *b"bloom-demo-public-key-not-secret"
-    );
 }

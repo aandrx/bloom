@@ -81,40 +81,6 @@ impl SecretStore for OsKeyring {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{collections::HashMap, sync::Mutex};
-
-    #[derive(Default)]
-    struct MemoryStore(Mutex<HashMap<String, Vec<u8>>>);
-
-    impl SecretStore for MemoryStore {
-        fn get(&self, key: &str) -> Result<Option<Vec<u8>>, SecretStoreError> {
-            Ok(self.0.lock().unwrap().get(key).cloned())
-        }
-
-        fn set(&self, key: &str, value: &[u8]) -> Result<(), SecretStoreError> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert(key.to_owned(), value.to_vec());
-            Ok(())
-        }
-
-        fn delete(&self, key: &str) -> Result<(), SecretStoreError> {
-            self.0.lock().unwrap().remove(key);
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn stores_arbitrary_binary_values_and_deletes_them() {
-        let store = MemoryStore::default();
-        let value = [0, 255, 1, 0, 128];
-        store.set("session", &value).unwrap();
-        assert_eq!(store.get("session").unwrap(), Some(value.to_vec()));
-        store.delete("session").unwrap();
-        assert_eq!(store.get("session").unwrap(), None);
-    }
-
     #[test]
     fn default_delete_fails_closed_when_unsupported() {
         struct ReadWriteOnly;

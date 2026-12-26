@@ -6836,14 +6836,12 @@ mod tests {
         assert_eq!(chat_name(&chat), "a");
         assert_eq!(conversation_subtitle(&chat), "a");
         assert_eq!(participant_count(1), "1 person");
-        assert_eq!(participant_count(1), "1 person");
         assert_eq!(participant_count(3), "3 people");
         assert_eq!(timestamp(0).len(), 5);
         assert!(timestamp(0).contains(':'));
         for value in [0, i64::MAX, -1] {
             assert_eq!(timestamp(value).len(), 5);
         }
-        assert_eq!(timestamp(0), timestamp(0));
         assert_ne!(timestamp(0), timestamp(60_000));
     }
 

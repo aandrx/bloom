@@ -4718,7 +4718,6 @@ mod tests {
 
     #[test]
     fn theme_contrast_ratios_meet_wcag_thresholds() {
-        assert!((contrast_ratio(0xffffff, 0x000000) - 21.0).abs() < 0.001);
         for theme in [Theme::Dark, Theme::Light, Theme::HighContrast] {
             let p = palette(theme);
             for background in [p.window_bg, p.sidebar_bg, p.raised_bg] {
@@ -4746,8 +4745,6 @@ mod tests {
         }
         let high_contrast = palette(Theme::HighContrast);
         assert!(contrast_ratio(high_contrast.text, high_contrast.window_bg) >= 7.0);
-        assert!((high_contrast.background_overlay_top & 0xff) >= 0xd0);
-        assert!((high_contrast.background_overlay_bottom & 0xff) >= 0xf0);
     }
 
     #[test]

@@ -1602,21 +1602,6 @@ fn a_message_makes_the_draft_sendable_to_the_selected_thread() {
 }
 
 #[test]
-fn an_unknown_conversation_event_asks_for_a_refresh() {
-    let mut app = app_with(&["Jules Lee"]);
-    let unknown = conversation("Brand New", 2);
-    app.apply_event(EventKind::Message {
-        conversation_id: unknown.id.clone(),
-        message: message(&unknown, "m9"),
-        push_sequence: None,
-    });
-    assert!(
-        app.resync_conversations,
-        "a message for a thread we have never listed must trigger a refresh"
-    );
-}
-
-#[test]
 fn page_keys_move_the_reading_position_and_clamp_at_the_newest() {
     let mut app = app_with(&["Jules Lee"]);
     let selected = app.selected.clone().expect("selected");

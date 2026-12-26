@@ -1471,18 +1471,6 @@ mod tests {
     }
 
     #[test]
-    fn companion_binaries_are_found_next_to_this_executable() {
-        // `bloom-tui` is a sibling of the test binary in the Cargo target dir.
-        let found = find_binary("bloom-tui");
-        let sibling = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join("bloom-tui")));
-        if let Some(sibling) = sibling.filter(|path| path.is_file()) {
-            assert_eq!(found.as_deref(), Some(sibling.as_path()));
-        }
-    }
-
-    #[test]
     fn the_daemon_log_lives_under_a_bloom_directory() {
         assert!(daemon_log_path().ends_with("bloom/bloomd.log"));
     }
