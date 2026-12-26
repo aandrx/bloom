@@ -10,6 +10,7 @@ use bloom_ipc::{client::BloomClient, ReadinessPhase};
 use bloom_secrets::{SecretStore, SecretStoreError};
 use bloomd::{
     engine::EngineConfig,
+    signals::TerminationSignals,
     store::{self, EncryptedStore},
 };
 use std::{

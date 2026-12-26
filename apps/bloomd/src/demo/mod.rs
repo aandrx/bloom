@@ -19,6 +19,7 @@ mod seeder;
 use crate::{
     ipc::{serve_with_subscriptions, Listener, ListenerError, SubscriptionHub},
     service::Service,
+    signals::TerminationSignals,
     store::{EncryptedStore, StoreError},
 };
 use bloom_domain::{ConversationId, MessageId};
@@ -54,6 +55,18 @@ pub fn run() -> Result<(), DemoError> {
 
 /// Serve the demo session until a termination signal arrives.
 async fn serve(paths: DemoPaths) -> Result<(), DemoError> {
+    // Install termination handling before any startup work, for the same reason
+    // the normal daemon does: a signal that arrives during seeding or binding
+    // must stay pending for the serve loop instead of killing the process with
+    // the default disposition. The handle is reused for every wait; rebuilding
+    // the streams per iteration would drop a queued notification whenever an
+    // accept won the select.
+    let mut signals = TerminationSignals::install().map_err(|error| {
+        DemoError::Runtime(format!(
+            "cannot install termination signal handling: {error}"
+        ))
+    })?;
+
     // Refusal comes first: a pre-existing daemon artifact means this root is not
     // fresh. The database is never opened or inspected to decide this.
     ensure_fresh(&paths)?;
@@ -102,7 +115,7 @@ async fn serve(paths: DemoPaths) -> Result<(), DemoError> {
                 }
                 Err(_) => continue,
             },
-            signal = termination_signal() => {
+            signal = signals.recv() => {
                 eprintln!("bloomd: demo termination signal received ({signal})");
                 break;
             }
@@ -278,30 +291,6 @@ impl Drop for RootCleanup {
             Err(error) => eprintln!("bloomd: demo cleanup failed: {error}"),
         }
     }
-}
-
-/// Name the signal that ended the run. The launcher stops the daemon with
-/// SIGTERM, so Ctrl+C alone would miss the normal shutdown path.
-#[cfg(unix)]
-async fn termination_signal() -> &'static str {
-    use tokio::signal::unix::{signal, SignalKind};
-    let mut terminate = match signal(SignalKind::terminate()) {
-        Ok(stream) => stream,
-        Err(_) => {
-            let _ = tokio::signal::ctrl_c().await;
-            return "SIGINT";
-        }
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => "SIGINT",
-        _ = terminate.recv() => "SIGTERM",
-    }
-}
-
-#[cfg(not(unix))]
-async fn termination_signal() -> &'static str {
-    let _ = tokio::signal::ctrl_c().await;
-    "SIGINT"
 }
 
 /// Why demo startup was refused or stopped.

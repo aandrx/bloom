@@ -431,6 +431,46 @@ fn stale_root_is_refused_and_never_reused() {
     );
 }
 
+#[tokio::test]
+async fn sigterm_during_demo_startup_is_pending_for_a_clean_exit() {
+    let root = demo_root();
+    let logs = tempfile::tempdir().unwrap();
+    let mut daemon = DemoDaemon::spawn(root.path(), &[], logs.path());
+
+    // The store file appears during startup, before the seed, the marker write
+    // and the socket bind. Termination handling must already be installed by
+    // that point: a signal sent here has to stay pending until the serve loop
+    // observes it instead of taking the default abrupt-kill disposition.
+    // Rebuilding the streams per loop iteration installs nothing this early.
+    let store = store_path(root.path());
+    for _ in 0..2_000 {
+        if store.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(store.is_file(), "demo startup never opened its store");
+    daemon.terminate();
+
+    let status = daemon.wait_for_exit().await;
+    assert!(
+        status.success(),
+        "a startup SIGTERM must be handled by the serve loop, not kill the daemon: {}",
+        daemon.log()
+    );
+    assert!(
+        daemon
+            .log()
+            .contains("demo termination signal received (SIGTERM)"),
+        "the daemon must record the queued signal: {}",
+        daemon.log()
+    );
+    assert!(
+        !root.path().exists(),
+        "a clean demo exit must remove the session root"
+    );
+}
+
 #[test]
 fn normal_mode_never_consults_the_demo_root() {
     let root = demo_root();

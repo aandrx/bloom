@@ -10,5 +10,6 @@ pub mod readiness;
 pub mod recovery;
 pub mod service;
 pub mod session;
+pub mod signals;
 pub mod store;
 pub mod supervisor;
