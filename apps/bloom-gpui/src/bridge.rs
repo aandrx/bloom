@@ -167,7 +167,23 @@ fn run_worker(
         let _ = updates.unbounded_send(BridgeUpdate::Connection(ConnectionState::Connected));
         let _ = updates.unbounded_send(BridgeUpdate::Snapshot(initial));
 
-        if let Ok(mut stream) = client.subscribe().await {
+        // A refused subscription is not a usable window: with no live events the
+        // view would never learn about arrivals, session changes or readiness
+        // updates, yet it would keep offering sends against stale state. Report
+        // the failure and mark the connection down, which closes the send gate.
+        // Snapshot reads still work, so the command loop keeps serving.
+        let subscribed = match client.subscribe().await {
+            Ok(stream) => Some(stream),
+            Err(error) => {
+                let _ = updates.unbounded_send(BridgeUpdate::Failed(format!(
+                    "Live updates unavailable: {error}"
+                )));
+                let _ =
+                    updates.unbounded_send(BridgeUpdate::Connection(ConnectionState::Disconnected));
+                None
+            }
+        };
+        if let Some(mut stream) = subscribed {
             let event_updates = updates.clone();
             let (refresh_tx, mut refresh_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
             let refresh_client = client.clone();

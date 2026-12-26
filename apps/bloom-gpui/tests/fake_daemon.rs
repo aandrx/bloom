@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use bloom_client::daemon::ConnectionState;
 use bloom_client::outbox::SendPhase;
 use bloom_domain::{
     Conversation, ConversationId, ConversationKind, DeliveryState, Handle, HandleKind, Message,
@@ -492,6 +493,51 @@ fn rejected_first_send_restores_draft_without_auto_retry_then_explicit_retry_suc
         serde_json::to_value(&alice_id).unwrap()
     );
     assert_eq!(sent["parts"][0]["value"], body);
+}
+
+#[test]
+fn a_refused_event_stream_is_reported_and_closes_the_send_gate() {
+    // The snapshot and readiness reads succeed, but the daemon refuses the
+    // subscription. Staying "Connected" would present a window that can never
+    // learn about arrivals or session changes while still offering sends.
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, store, _alice_id, _bob_id, _initial_bytes) = seeded_pair(&dir);
+    let _daemon = FakeDaemon::start_with_args(&socket, &store, &["--reject-subscribe"]);
+    let mut bridge = Bridge::spawn(socket);
+    let mut state = ClientState::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let deadline = Instant::now() + TIMEOUT;
+        while state.model.error.is_none() || state.model.connection != ConnectionState::Disconnected
+        {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "a refused event stream must be reported and close the connection state"
+            );
+            let update = tokio::time::timeout(remaining, bridge.next_update())
+                .await
+                .expect("timed out waiting for the bridge to report the refused stream")
+                .expect("bridge closed without reporting the refused stream");
+            state.apply_update(update);
+        }
+    });
+
+    let message = state.model.error.clone().expect("reported failure");
+    assert!(
+        message.starts_with("Live updates unavailable:"),
+        "unexpected message: {message}"
+    );
+    assert!(
+        !state.send.outbound_allowed(),
+        "a window without live updates must not keep sending"
+    );
+
+    bridge.shutdown();
 }
 
 #[test]

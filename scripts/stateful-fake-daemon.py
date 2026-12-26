@@ -502,6 +502,15 @@ def serve(client, args, state):
             body = request.get("request", {})
             op = body.get("op")
             if op == "subscribe":
+                if args.reject_subscribe:
+                    # The snapshot and readiness reads still succeed; only the
+                    # event stream is refused, so a client that ignores the
+                    # error keeps a stale view while looking connected.
+                    client.sendall(
+                        frame({"request_id": request_id,
+                               "response": {"result": "error", "error": "internal"}})
+                    )
+                    continue
                 with WRITE_LOCKS_LOCK:
                     writer = WRITE_LOCKS.setdefault(client, threading.Lock())
                 subscribed = True
@@ -789,6 +798,7 @@ def main():
     parser.add_argument("--reject-first-start", action="store_true")
     parser.add_argument("--fail-draft-saves", action="store_true")
     parser.add_argument("--startup-identity-conflict", action="store_true")
+    parser.add_argument("--reject-subscribe", action="store_true")
     parser.add_argument("--delay", type=float, default=0)
     parser.add_argument("--sync-delay", type=float, default=0)
     parser.add_argument("--session-state", choices=['active', 'failed', 'blocked', 'disconnected'], default='active')
