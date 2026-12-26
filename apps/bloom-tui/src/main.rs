@@ -395,12 +395,6 @@ impl SettingsSaveState {
     }
 }
 
-/// The same resolution the daemon uses, so an override (including one from .env)
-/// cannot put the UI on a different socket than the daemon.
-fn socket_path() -> std::path::PathBuf {
-    bloom_ipc::socket_path_from_env()
-}
-
 /// What the command line asked for. `--demo` is the only mode that consults
 /// `BLOOM_DEMO_ROOT`; normal mode never reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -476,7 +470,7 @@ async fn main() -> Result<()> {
                 context.config_path().to_path_buf(),
             )
         }
-        None => (socket_path(), Config::path()),
+        None => (bloom_ipc::socket_path_from_env(), Config::path()),
     };
 
     let client = BloomClient::new(socket);

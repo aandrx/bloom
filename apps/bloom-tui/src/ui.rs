@@ -1177,7 +1177,6 @@ fn render_settings(
         } else {
             palette.input_surface
         };
-        let foreground = palette.text;
         frame.render_widget(Block::default().style(Style::default().bg(background)), row);
         let text_width_usize = text_width as usize;
         let label_width = 16usize.min(text_width_usize.saturating_sub(2));
@@ -1194,14 +1193,14 @@ fn render_settings(
                 Span::styled(
                     display_pad(label, label_width),
                     Style::default()
-                        .fg(if selected { foreground } else { palette.text })
+                        .fg(palette.text)
                         .bg(background)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     truncate_display_graphemes(value, value_width),
                     Style::default()
-                        .fg(if selected { foreground } else { palette.cyan })
+                        .fg(if selected { palette.text } else { palette.cyan })
                         .bg(background),
                 ),
             ])),
@@ -1489,7 +1488,6 @@ fn render_new_contacts(
         } else {
             palette.input_surface
         };
-        let foreground = palette.text;
         let address = match handle.kind() {
             bloom_domain::HandleKind::Email => format!("mailto:{}", handle.value()),
             bloom_domain::HandleKind::Tel => format!("tel:{}", handle.value()),
@@ -1507,7 +1505,7 @@ fn render_new_contacts(
                 Span::styled(
                     truncate_display_graphemes(label, label_width.min(row.width as usize)),
                     Style::default()
-                        .fg(foreground)
+                        .fg(palette.text)
                         .add_modifier(Modifier::BOLD)
                         .bg(background),
                 ),
@@ -1523,7 +1521,7 @@ fn render_new_contacts(
             spans.push(Span::styled(
                 display_truncate(&address, row.width.saturating_sub(2) as usize),
                 Style::default()
-                    .fg(foreground)
+                    .fg(palette.text)
                     .add_modifier(Modifier::BOLD)
                     .bg(background),
             ));
@@ -2737,7 +2735,7 @@ fn render_startup(frame: &mut Frame<'_>, app: &App, area: Rect, palette: Palette
     let compact = content.height < 16;
     let read_only_ready = app.startup.can_confirm_read_only();
     let normal_ready = app.startup.can_confirm() && !app.startup.read_only();
-    let body = if read_only_ready && content.height > 0 {
+    let body = if read_only_ready {
         Rect::new(
             content.x,
             content.y,
@@ -2868,7 +2866,7 @@ fn render_startup(frame: &mut Frame<'_>, app: &App, area: Rect, palette: Palette
             .wrap(Wrap { trim: true }),
         body,
     );
-    if read_only_ready && content.height > 0 && content.width > 0 {
+    if read_only_ready {
         let area = Rect::new(
             content.x,
             content.y + content.height.saturating_sub(1),
@@ -3049,11 +3047,7 @@ fn render_cached_with_mode(
         body[0].width,
         body[0].height.saturating_sub(1 + sidebar_spacer),
     );
-    let visible_entries = if entry_height == 0 {
-        0
-    } else {
-        list_area.height as usize / entry_height as usize
-    };
+    let visible_entries = list_area.height as usize / entry_height as usize;
     let max_offset = visible.len().saturating_sub(visible_entries);
     let mut offset = app.sidebar_scroll.min(max_offset);
     if app.sidebar_reveal_pending && !app.new_conversation {

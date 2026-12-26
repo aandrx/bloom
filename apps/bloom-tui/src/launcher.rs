@@ -500,14 +500,6 @@ fn create_demo_root() -> Result<PathBuf, String> {
                 Err(error) => return Err(format!("could not create {}: {error}", root.display())),
             }
         }
-        #[cfg(not(unix))]
-        {
-            match fs::create_dir(&root) {
-                Ok(()) => return Ok(root),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(format!("could not create {}: {error}", root.display())),
-            }
-        }
     }
     Err("could not allocate a fresh demo session root".into())
 }
@@ -537,12 +529,6 @@ fn create_private_tree(root: &Path, relative: &str) -> Result<(), String> {
                         .map_err(|error| {
                             format!("could not create {}: {error}", current.display())
                         })?;
-                }
-                #[cfg(not(unix))]
-                {
-                    fs::create_dir(&current).map_err(|error| {
-                        format!("could not create {}: {error}", current.display())
-                    })?;
                 }
             }
             Err(error) => return Err(format!("could not inspect {}: {error}", current.display())),
@@ -1416,10 +1402,6 @@ fn capture_terminal() -> Option<libc::termios> {
     let mut term = unsafe { std::mem::zeroed::<libc::termios>() };
     (unsafe { libc::tcgetattr(fd, &mut term) } == 0).then_some(term)
 }
-#[cfg(not(unix))]
-fn capture_terminal() -> Option<()> {
-    None
-}
 
 #[cfg(unix)]
 fn restore_terminal(original: Option<libc::termios>) {
@@ -1437,17 +1419,11 @@ fn restore_terminal(original: Option<libc::termios>) {
         }
     }
 }
-#[cfg(not(unix))]
-fn restore_terminal(_: Option<()>) {}
 
 #[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-#[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
 }
 
 #[cfg(test)]
@@ -1591,6 +1567,31 @@ mod tests {
         assert!(!report.contains("FAIL companion bloom-gpui"));
         assert!(!report.contains("FAIL"));
         assert_eq!(doctor_exit_code(&checks), 0);
+    }
+
+    #[test]
+    fn doctor_checks_never_execute_companions_or_dart() {
+        // The checks only inspect the filesystem. Running them must not launch a
+        // companion binary or the Dart SDK, even when every one is present.
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let prefix = directory.path();
+        let marker = prefix.join("executed.marker");
+        let input = complete_input(prefix);
+        let script = format!("#!/bin/sh\necho ran >> '{}'\n", marker.display());
+        for name in ["bloom", "bloom-tui", "bloomd", "bloom-gpui", "dart"] {
+            let path = prefix.join(name);
+            fs::write(&path, &script).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let checks = doctor_checks(&input);
+        assert_eq!(doctor_exit_code(&checks), 0, "{}", doctor_report(&checks));
+        assert!(
+            !marker.exists(),
+            "doctor must not execute companions or Dart"
+        );
     }
 
     #[test]

@@ -2199,7 +2199,7 @@ impl App {
         {
             return None;
         }
-        let cursor = self.cursor_byte();
+        let cursor = self.draft_cursor_byte();
         let before = &self.draft[..cursor];
         let (start, query_end, end) = if before.ends_with(':') {
             let close = cursor.saturating_sub(1);
@@ -2389,24 +2389,12 @@ impl App {
 
     pub fn search_delete_word(&mut self) {
         if let Some(picker) = self.search.as_mut().and_then(|state| state.picker.as_mut()) {
-            let trimmed = picker.query.trim_end();
-            let start = trimmed
-                .char_indices()
-                .rev()
-                .find(|(_, character)| character.is_whitespace())
-                .map_or(0, |(index, character)| index + character.len_utf8());
-            picker.query.truncate(start);
+            picker.query.truncate(last_word_start(&picker.query));
             picker.selected = None;
             return;
         }
         if let Some(state) = self.search.as_mut() {
-            let trimmed = state.query.trim_end();
-            let start = trimmed
-                .char_indices()
-                .rev()
-                .find(|(_, character)| character.is_whitespace())
-                .map_or(0, |(index, character)| index + character.len_utf8());
-            state.query.truncate(start);
+            state.query.truncate(last_word_start(&state.query));
         }
         self.search_edited();
     }
@@ -3551,15 +3539,11 @@ impl App {
         selected
     }
 
-    fn cursor_byte(&self) -> usize {
+    pub fn draft_cursor_byte(&self) -> usize {
         self.draft
             .grapheme_indices(true)
             .nth(self.draft_cursor)
             .map_or(self.draft.len(), |(index, _)| index)
-    }
-
-    pub fn draft_cursor_byte(&self) -> usize {
-        self.cursor_byte()
     }
 
     fn composer_snapshot(&self) -> ComposerSnapshot {
@@ -3646,7 +3630,7 @@ impl App {
     }
 
     fn insert_draft(&mut self, character: char) {
-        let byte = self.cursor_byte();
+        let byte = self.draft_cursor_byte();
         self.draft.insert(byte, character);
         let insertion_byte = byte + character.len_utf8();
         self.draft_cursor = self
@@ -3666,7 +3650,7 @@ impl App {
     }
 
     fn delete_before_cursor(&mut self) {
-        let cursor = self.cursor_byte();
+        let cursor = self.draft_cursor_byte();
         if cursor == 0 {
             return;
         }
@@ -3679,7 +3663,7 @@ impl App {
     }
 
     fn delete_at_cursor(&mut self) {
-        let byte = self.cursor_byte();
+        let byte = self.draft_cursor_byte();
         if let Some(grapheme) = self.draft[byte..].graphemes(true).next() {
             self.draft.drain(byte..byte + grapheme.len());
             self.draft_cursor = self.draft[..byte].graphemes(true).count();
@@ -3689,14 +3673,7 @@ impl App {
     /// The byte index where the previous word starts: trailing whitespace is
     /// skipped first, then the run of non-whitespace before the cursor.
     fn word_start_before(&self, cursor: usize) -> usize {
-        let before = &self.draft[..cursor];
-        let trimmed = before.trim_end();
-        let start = trimmed
-            .char_indices()
-            .rev()
-            .find(|(_, character)| character.is_whitespace())
-            .map_or(0, |(index, character)| index + character.len_utf8());
-        start
+        last_word_start(&self.draft[..cursor])
     }
 
     fn word_end_after(&self, cursor: usize) -> usize {
@@ -3724,7 +3701,7 @@ impl App {
     /// Delete from the cursor back to the start of the previous word (`Ctrl+W`,
     /// `Alt+Backspace`), the gesture a terminal user expects.
     fn delete_word_before_cursor(&mut self) {
-        let cursor = self.cursor_byte();
+        let cursor = self.draft_cursor_byte();
         if cursor == 0 {
             return;
         }
@@ -3734,7 +3711,7 @@ impl App {
     }
 
     fn move_word(&mut self, forward: bool) {
-        let cursor = self.cursor_byte();
+        let cursor = self.draft_cursor_byte();
         if forward {
             let end = self.word_end_after(cursor);
             self.set_draft_cursor_byte(end);
@@ -3745,13 +3722,13 @@ impl App {
     }
 
     fn clear_before_cursor(&mut self) {
-        let cursor = self.cursor_byte();
+        let cursor = self.draft_cursor_byte();
         self.draft.drain(..cursor);
         self.draft_cursor = 0;
     }
 
     fn kill_to_end(&mut self) {
-        let cursor = self.cursor_byte();
+        let cursor = self.draft_cursor_byte();
         self.draft.truncate(cursor);
     }
 
@@ -3932,7 +3909,7 @@ impl App {
         let leading = self.draft.len() - self.draft.trim_start().len();
         let command = &self.draft[leading..];
         let token_end = command.find(char::is_whitespace).unwrap_or(command.len());
-        let old_cursor = self.cursor_byte();
+        let old_cursor = self.draft_cursor_byte();
         let has_suffix = token_end < command.len();
         let has_arguments = !command[token_end..].trim().is_empty();
         let shift = name.len() as isize - token_end as isize;
@@ -5153,13 +5130,6 @@ impl App {
         // Keys that work no matter where the draft is. `?` and `,` only claim an
         // empty composer so they can still be typed as prose.
         match key.code {
-            Key::Tab | Key::BackTab => {
-                self.focus = match self.focus {
-                    Focus::Composer => Focus::Sidebar,
-                    Focus::Sidebar => Focus::Composer,
-                };
-                return Action::None;
-            }
             Key::Char('?') if self.draft.is_empty() => {
                 self.help_scroll = 0;
                 self.help_open = true;
@@ -5595,8 +5565,6 @@ impl App {
                 self.contacts_step(step * WHEEL_ROWS as isize);
             } else if self.new_conversation && self.pending_address.is_none() {
                 self.new_contact_step(step * WHEEL_ROWS as isize);
-            } else if self.search.is_some() {
-                self.search_step(step);
             } else if self.filter_query().is_some() {
                 self.select_step(step * WHEEL_ROWS as isize);
             } else if self.theme_panel_open {
@@ -5775,13 +5743,7 @@ impl App {
         };
         match key.code {
             Key::Backspace if control || alt => {
-                let trimmed = query.trim_end();
-                let start = trimmed
-                    .char_indices()
-                    .rev()
-                    .find(|(_, character)| character.is_whitespace())
-                    .map_or(0, |(index, character)| index + character.len_utf8());
-                query.truncate(start);
+                query.truncate(last_word_start(query));
             }
             Key::Backspace => {
                 if let Some((start, _)) = query.grapheme_indices(true).next_back() {
@@ -5789,13 +5751,7 @@ impl App {
                 }
             }
             Key::Char('w') if control || alt => {
-                let trimmed = query.trim_end();
-                let start = trimmed
-                    .char_indices()
-                    .rev()
-                    .find(|(_, character)| character.is_whitespace())
-                    .map_or(0, |(index, character)| index + character.len_utf8());
-                query.truncate(start);
+                query.truncate(last_word_start(query));
             }
             Key::Char('u') if control => query.clear(),
             Key::Char(character) if !control && !alt => query.push(character),
@@ -5803,11 +5759,6 @@ impl App {
         }
         self.reset_sidebar_scroll();
         true
-    }
-
-    /// A stable local key for a conversation, used for titles and hidden ids.
-    pub fn conversation_key(id: &ConversationId) -> String {
-        conversation_key(id)
     }
 
     /// Replace the local read positions from a loaded config. Keys that cannot be
@@ -6287,15 +6238,28 @@ impl App {
     }
 }
 
-/// Stable local-only key for a participant nickname. The value is never sent to a transport.
-fn phone_search_digits(value: &str) -> Option<String> {
-    let valid_number = value.chars().any(|character| character.is_ascii_digit())
+fn last_word_start(value: &str) -> usize {
+    let trimmed = value.trim_end();
+    trimmed
+        .char_indices()
+        .rev()
+        .find(|(_, character)| character.is_whitespace())
+        .map_or(0, |(index, character)| index + character.len_utf8())
+}
+
+fn phone_number_shape(value: &str) -> bool {
+    value.chars().any(|character| character.is_ascii_digit())
         && value.chars().all(|character| {
             character.is_ascii_digit()
                 || character == '+'
                 || character.is_whitespace()
                 || "().-".contains(character)
-        });
+        })
+}
+
+/// Stable local-only key for a participant nickname. The value is never sent to a transport.
+fn phone_search_digits(value: &str) -> Option<String> {
+    let valid_number = phone_number_shape(value);
     valid_number.then(|| {
         value
             .chars()
@@ -6320,13 +6284,7 @@ pub fn nickname_key(handle: &Handle) -> String {
     };
     let value = if handle.kind() == &HandleKind::Tel {
         let raw = handle.value();
-        let valid = raw.chars().any(|character| character.is_ascii_digit())
-            && raw.chars().all(|character| {
-                character.is_ascii_digit()
-                    || character == '+'
-                    || character.is_whitespace()
-                    || "().-".contains(character)
-            });
+        let valid = phone_number_shape(raw);
         if valid {
             raw.chars()
                 .filter(|character| !character.is_whitespace() && !"().-".contains(*character))
@@ -9967,7 +9925,7 @@ mod tests {
             assert!(!restored.read_positions.contains_key(&old.id));
             assert!(!restored
                 .read_positions_for_config()
-                .contains_key(&App::conversation_key(&old.id)));
+                .contains_key(&conversation_key(&old.id)));
         }
     }
 
@@ -10036,7 +9994,7 @@ mod tests {
 
         let stored = app.read_positions_for_config();
         assert_eq!(
-            stored.get(&App::conversation_key(&conversation.id)),
+            stored.get(&conversation_key(&conversation.id)),
             Some(&crate::config::StoredReadPosition {
                 created_at: 10,
                 transport: conversation.id.transport().as_str().to_owned(),
