@@ -366,7 +366,7 @@ Future<void> main(List<String> arguments) async {
     try {
       result = await api.recvWait(watcher: watcher, state: pollState);
     } catch (error) {
-      stderr.writeln('poll failed: $error');
+      stderr.writeln('poll failed: ${error.runtimeType}');
       writeProtocolFrame(
         errorFrame(code: ProtocolCodes.engineUnavailable, retryable: true),
       );
@@ -524,9 +524,7 @@ Future<_SyncResult> _syncChats(
           hasMore: hasMore,
         );
   } catch (error) {
-    stderr.writeln(
-      'chat sync failed: ${error.runtimeType}: ${error.toString().split('\n').first}',
-    );
+    stderr.writeln('chat sync failed: ${error.runtimeType}');
     limited = successfulListing;
   }
   stderr.writeln(
@@ -625,7 +623,7 @@ Future<void> _handleCommand({
         sends.sendReturned(messageId: inst.id, stillRunning: stillRunning);
       } catch (error) {
         if (messageId != null) sends.discard(messageId);
-        stderr.writeln('send failed: $error');
+        stderr.writeln('send failed: ${error.runtimeType}');
         writeProtocolFrame(
           errorFrame(
             requestId: command.requestId,
