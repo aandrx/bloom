@@ -1530,14 +1530,11 @@ impl App {
             if !self.startup.opened() {
                 self.startup.reset_draft_readiness();
             }
-            self.clear_search_context();
-            self.abandon_search_jump();
             self.older_requested = false;
             self.older_error = None;
             // Older-page ownership is per conversation, so leaving a chat does not
             // cancel its page or block the next chat's own request.
             self.scroll_to_newest();
-            self.transcript_viewport = None;
             self.outbox.clear_send_feedback();
             if self.suspended_composition.is_none() {
                 let next = if self.new_conversation {
