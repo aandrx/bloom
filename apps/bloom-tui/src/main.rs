@@ -1197,12 +1197,8 @@ async fn main() -> Result<()> {
                     bloom_tui::app::Action::RetryStartup => {
                         let retry_token = app.begin_startup_retry();
                         let client = client.clone();
-                        let snapshots = snapshot_tx.clone();
-                        let failures = snapshot_fail_tx.clone();
                         let readiness = retry_readiness_tx.clone();
                         let sync_tx = sync_tx.clone();
-                        let request = app.begin_snapshot_request();
-                        let token = request.token;
                         tokio::spawn(async move {
                             let sync_result = client
                                 .sync_conversations()
@@ -1213,16 +1209,6 @@ async fn main() -> Result<()> {
                             // would leave no readiness identity and therefore no
                             // bootstrap ticket, wedging the checklist.
                             let _ = readiness.send((retry_token, client.readiness().await));
-                            match daemon::snapshot(&client, request).await {
-                                Ok(snapshot) => {
-                                    let _ = snapshots.send(SnapshotNotice::Completed(snapshot));
-                                }
-                                Err(_) => {
-                                    if let Some(token) = token {
-                                        let _ = failures.send(token);
-                                    }
-                                }
-                            }
                         });
                     }
                     bloom_tui::app::Action::None => {}
