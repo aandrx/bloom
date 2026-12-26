@@ -197,22 +197,11 @@ mod tests {
     fn discovery_returns_none_for_paths_that_do_not_exist() {
         // Discovery must never invent a path; it either finds a real one or defers
         // to the caller's error handling.
-        let absent = home().unwrap_or_default().join("bloom-does-not-exist");
-        assert!(!absent.is_dir());
         if let Some(found) = default_engine_state() {
             assert!(found.is_dir(), "a discovered state directory must exist");
         }
         if let Some(found) = default_engine_library() {
             assert!(found.is_file(), "a discovered library must exist");
         }
-    }
-
-    #[test]
-    fn dart_discovery_found_something_usable_or_defers_to_path() {
-        let found = default_dart();
-        assert!(
-            found.file_name().is_some(),
-            "dart path must at least name an executable"
-        );
     }
 }

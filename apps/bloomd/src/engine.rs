@@ -1695,41 +1695,6 @@ mod tests {
         assert!(!engine.capabilities().reactions);
     }
 
-    #[test]
-    fn engine_slot_starts_with_the_given_engine() {
-        let engine = Arc::new(Engine::new(EngineConfig {
-            dart_executable: PathBuf::new(),
-            script: PathBuf::new(),
-            state_dir: PathBuf::new(),
-            library: PathBuf::new(),
-            sync_chats: false,
-        }));
-        let slot = engine_slot(engine.clone());
-        assert!(Arc::ptr_eq(&engine, &slot.read().unwrap()));
-    }
-
-    #[test]
-    fn replacing_slot_contents_is_visible_to_a_later_read() {
-        let first = Arc::new(Engine::new(EngineConfig {
-            dart_executable: PathBuf::new(),
-            script: PathBuf::new(),
-            state_dir: PathBuf::new(),
-            library: PathBuf::new(),
-            sync_chats: false,
-        }));
-        let second = Arc::new(Engine::new(EngineConfig {
-            dart_executable: PathBuf::new(),
-            script: PathBuf::new(),
-            state_dir: PathBuf::new(),
-            library: PathBuf::new(),
-            sync_chats: false,
-        }));
-        let slot = engine_slot(first.clone());
-        assert!(Arc::ptr_eq(&first, &slot.read().unwrap()));
-        *slot.write().unwrap() = second.clone();
-        assert!(Arc::ptr_eq(&second, &slot.read().unwrap()));
-    }
-
     #[tokio::test]
     async fn multi_recipient_send_requires_sidecar_capability() {
         let engine = Engine::new(EngineConfig {

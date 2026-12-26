@@ -179,7 +179,6 @@ def run_tui(
     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
     captured = bytearray()
-    deadline = time.time() + settle
 
     def pump(timeout: float) -> bool:
         ready, _, _ = select.select([master], [], [], timeout)
@@ -194,15 +193,32 @@ def run_tui(
         captured.extend(chunk)
         return True
 
-    while time.time() < deadline:
-        pump(0.1)
+    def drain(timeout: float, quiet: float, need_read: bool = False) -> None:
+        """Pump until the terminal has been silent for `quiet` seconds.
+
+        `timeout` stays the ceiling, so a slow frame is still captured. Waiting
+        for silence instead of always burning the ceiling only removes slack.
+        """
+        end = time.time() + timeout
+        last = time.time()
+        seen = False
+        while time.time() < end:
+            if pump(min(0.03, max(0.0, end - time.time()))):
+                seen = True
+                last = time.time()
+            elif (seen or not need_read) and time.time() - last >= quiet:
+                return
+
     if startup_confirmation:
+        # The checklist label is the real readiness signal, so the settle is
+        # only a ceiling here; a painted, then quiet, checklist proceeds.
+        drain(settle, 0.15, need_read=True)
         # The startup checklist owns input until Open Bloom is explicitly
         # confirmed. Wait for the real rendered button rather than assuming a
         # fixed startup latency, then consume it before the scenario keys.
         confirm_deadline = time.time() + 5
         while time.time() < confirm_deadline:
-            pump(0.1)
+            pump(0.05)
             if confirmation_label in "\n".join(render(bytes(captured), cols, rows).display):
                 break
         # A readiness/draft update can land between the painted button and the
@@ -213,16 +229,15 @@ def run_tui(
                 break
             if confirmation_label in screen:
                 os.write(master, b"\r")
-            for _ in range(6):
-                pump(0.1)
+            drain(0.6, 0.15)
+    else:
+        deadline = time.time() + settle
+        while time.time() < deadline:
+            pump(0.1)
     for key in keys:
         os.write(master, key)
-        end = time.time() + 0.6
-        while time.time() < end:
-            pump(0.1)
-    end = time.time() + 1.5
-    while time.time() < end:
-        pump(0.2)
+        drain(0.6, 0.12, need_read=True)
+    drain(1.5, 0.5)
 
     try:
         os.kill(pid, signal.SIGTERM)
