@@ -3535,7 +3535,9 @@ impl App {
 
     pub fn filter_backspace(&mut self) {
         if let Some(query) = self.filter.as_mut() {
-            query.pop();
+            if let Some((start, _)) = query.grapheme_indices(true).next_back() {
+                query.truncate(start);
+            }
             self.reset_sidebar_scroll();
             self.reconcile_selection_with_visible();
         }
@@ -5738,6 +5740,7 @@ impl App {
                     self.help_open = false;
                     self.command_menu = false;
                     self.attachment_picker = None;
+                    self.close_context_menu();
                     if self.contacts_open {
                         self.close_contacts();
                     } else if self.settings_open || self.theme_panel_open {
@@ -5784,7 +5787,9 @@ impl App {
                 query.truncate(start);
             }
             Key::Backspace => {
-                query.pop();
+                if let Some((start, _)) = query.grapheme_indices(true).next_back() {
+                    query.truncate(start);
+                }
             }
             Key::Char('w') if control || alt => {
                 let trimmed = query.trim_end();
@@ -8395,6 +8400,51 @@ mod tests {
                 .map(|menu| menu.conversation.clone()),
             Some(second.id.clone())
         );
+    }
+
+    #[test]
+    fn clicking_the_context_menu_border_dismisses_it() {
+        use ratatui::layout::Rect;
+        let mut app = App::default();
+        let first = conversation("first", Some(1));
+        app.set_conversations(vec![first.clone()]);
+        app.open_context_menu(first.id.clone());
+        let hits = HitMap {
+            context_menu: Some(Rect::new(5, 5, 20, 6)),
+            context_menu_rows: Vec::new(),
+            ..Default::default()
+        };
+        app.handle_mouse(MouseEventKind::Down(MouseButton::Left), 6, 6, &hits);
+        assert!(app.context_menu.is_none());
+    }
+
+    #[test]
+    fn filter_backspace_removes_a_whole_zwj_grapheme() {
+        let mut app = App::default();
+        app.begin_filter();
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+        app.filter = Some(family.to_owned());
+        app.filter_backspace();
+        assert_eq!(app.filter_query(), Some(""));
+    }
+
+    #[test]
+    fn filter_backspace_removes_a_combining_sequence() {
+        let mut app = App::default();
+        app.begin_filter();
+        app.filter = Some("e\u{301}".to_owned());
+        app.filter_backspace();
+        assert_eq!(app.filter_query(), Some(""));
+    }
+
+    #[test]
+    fn filter_key_backspace_removes_a_whole_zwj_grapheme() {
+        let mut app = App::default();
+        app.begin_filter();
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+        app.filter = Some(family.to_owned());
+        draft_key(&mut app, KeyCode::Backspace);
+        assert_eq!(app.filter_query(), Some(""));
     }
 
     #[test]
