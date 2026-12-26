@@ -113,17 +113,21 @@ impl Config {
                 )),
             );
         }
-        if config
+        // An unusable theme falls back to automatic, but it must not skip the
+        // nickname migration and validation below: a settings file can carry
+        // both problems, and returning here left old-form keys unmigrated and
+        // invalid nicknames in memory. Keep the warning and merge it with the
+        // nickname warning at the end.
+        let theme_warning = if config
             .theme
             .as_deref()
             .is_some_and(|theme| !matches!(theme, "dark" | "light"))
         {
             config.theme = None;
-            return (
-                config,
-                Some("Invalid local theme preference; using automatic theme.".into()),
-            );
-        }
+            Some("Invalid local theme preference; using automatic theme.".to_owned())
+        } else {
+            None
+        };
         // A nickname saved under an already-stable key wins; one saved under an
         // older form of the same identity only fills the gap.
         let mut nickname_entries: Vec<_> = config
@@ -141,8 +145,12 @@ impl Config {
         config
             .nicknames
             .retain(|_, nickname| valid_nickname(nickname));
-        let warning = (config.nicknames.len() != original_count)
+        let nickname_warning = (config.nicknames.len() != original_count)
             .then(|| "Invalid local nicknames were ignored.".to_owned());
+        let warning = match (theme_warning, nickname_warning) {
+            (Some(theme), Some(nicknames)) => Some(format!("{theme} {nicknames}")),
+            (theme, nicknames) => theme.or(nicknames),
+        };
         (config, warning)
     }
 
@@ -321,6 +329,41 @@ mod tests {
         let (config, warning) = Config::load(&path);
         assert_eq!(config.theme, None);
         assert!(warning.unwrap().contains("theme"));
+    }
+
+    #[test]
+    fn an_invalid_theme_still_migrates_nicknames_and_drops_invalid_ones() {
+        // One settings file can carry an unusable theme and nickname problems at
+        // the same time. Falling back on the theme must not short-circuit the
+        // migration and validation that follow it.
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{"version":1,"theme":"solarized","nicknames":{
+                "tel:+1 (555) 000-0009":"Maya",
+                "tel:+15550000010":"   "
+            }}"#,
+        )
+        .unwrap();
+
+        let (config, warning) = Config::load(&path);
+        assert_eq!(
+            config.theme, None,
+            "an unknown theme falls back to automatic"
+        );
+        assert_eq!(
+            config.nicknames.get("tel:+15550000009").map(String::as_str),
+            Some("Maya"),
+            "a nickname saved under an older key form must still migrate"
+        );
+        assert!(
+            !config.nicknames.contains_key("tel:+15550000010"),
+            "an invalid nickname must still be dropped"
+        );
+        let warning = warning.expect("both problems must be reported");
+        assert!(warning.contains("theme"), "{warning}");
+        assert!(warning.contains("nicknames"), "{warning}");
     }
 
     #[test]
