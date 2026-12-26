@@ -1385,8 +1385,8 @@ impl App {
         let fetched_older = !older.is_empty();
         let mut merged = older;
         merged.extend(existing);
-        // Sort before trimming: `upsert` only orders by timestamp, so tie groups are
-        // not guaranteed to be in store order yet.
+        // Sort before trimming: this merges an older page onto the existing run,
+        // and the trim floor assumes the whole vector is in store order.
         merged.sort_by(message_order);
         if let Some(floor) = floor {
             let older_count =
@@ -6273,7 +6273,7 @@ impl App {
         } else {
             list.push(message);
         }
-        list.sort_by_key(|m| m.created_at);
+        list.sort_by(message_order);
     }
 
     pub fn preview(&self, id: &ConversationId) -> String {
@@ -7561,6 +7561,42 @@ mod tests {
         });
         assert_eq!(app.messages.get(&a.id).unwrap().len(), 1);
         assert_eq!(app.preview(&a.id), "edited");
+    }
+
+    #[test]
+    fn equal_timestamp_messages_keep_store_order_whatever_the_arrival_order() {
+        // The store orders equal timestamps by the encoded message id, and the
+        // sidebar preview, the newest-message timestamp and the transcript all
+        // read the tail of this vector. Arrival order must not decide the tie.
+        let chat = conversation("tie", Some(1));
+        let first = message(&chat, "m-a", 1_700_000_000_000, "first by id");
+        let second = message(&chat, "m-b", 1_700_000_000_000, "second by id");
+
+        let mut forward = App::default();
+        forward.upsert(chat.id.clone(), first.clone());
+        forward.upsert(chat.id.clone(), second.clone());
+
+        let mut reverse = App::default();
+        reverse.upsert(chat.id.clone(), second.clone());
+        reverse.upsert(chat.id.clone(), first.clone());
+
+        let order = |app: &App| -> Vec<String> {
+            app.messages[&chat.id]
+                .iter()
+                .map(|message| message.id().value().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            order(&forward),
+            vec!["m-a".to_owned(), "m-b".to_owned()],
+            "a tied timestamp must follow store order"
+        );
+        assert_eq!(
+            order(&forward),
+            order(&reverse),
+            "arrival order must not decide a tie"
+        );
+        assert_eq!(forward.preview(&chat.id), "second by id");
     }
 
     #[test]

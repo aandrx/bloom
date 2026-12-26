@@ -2516,6 +2516,35 @@ fn a_single_over_height_message_still_shows_its_tail_when_pinned() {
 }
 
 #[test]
+fn tied_timestamps_render_in_store_order_regardless_of_arrival() {
+    // Two live messages sharing `created_at`. The transcript, the sidebar preview
+    // and the newest timestamp all read the tail of this vector, so the arrival
+    // order must not decide the tie: the store also orders by message id.
+    let mut app = App::default();
+    let chat = conversation("Ties", 2, 1);
+    app.set_conversations(vec![chat.clone()]);
+    app.selected = Some(chat.id.clone());
+    // Deliberately arrive in reverse id order.
+    app.upsert(
+        chat.id.clone(),
+        message(&chat, "m-b", 1_700_000_000_000, "second by id", false),
+    );
+    app.upsert(
+        chat.id.clone(),
+        message(&chat, "m-a", 1_700_000_000_000, "first by id", false),
+    );
+
+    let (buffer, hits) = tracked_frame(&mut app, 100, 24);
+    let transcript = transcript_flat(&buffer, &hits);
+    let first = transcript.find("first by id").expect("first body");
+    let second = transcript.find("second by id").expect("second body");
+    assert!(
+        first < second,
+        "tied messages must render in store order, not arrival order: {transcript:?}"
+    );
+}
+
+#[test]
 fn the_scrolled_state_explains_itself_without_changing_the_default_hint_row() {
     let mut app = App::default();
     let only = conversation("Long thread", 2, 1);
