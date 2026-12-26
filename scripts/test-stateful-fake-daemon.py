@@ -743,17 +743,9 @@ def context_state():
     }
 
 
-class StatefulContextHelper(unittest.TestCase):
-    def setUp(self):
-        self.module = runpy.run_path(DAEMON)
-        self.state = context_state()
-        self.canonical = identity("weekend")
-        self.alias = identity("weekend-legacy")
-
+class ContextHelperMixin:
     def context(self, conversation_id, value, limit):
-        return self.module["message_context"](
-            self.state, conversation_id, identity(value), limit
-        )
+        raise NotImplementedError
 
     def test_alias_target_and_neighbours_canonicalize_for_both_requests(self):
         for requested in (self.canonical, self.alias):
@@ -772,7 +764,20 @@ class StatefulContextHelper(unittest.TestCase):
         self.assertIsNone(self.context(identity("bob"), 'a2"', 3))
 
 
-class FakeContextHelper(unittest.TestCase):
+class StatefulContextHelper(ContextHelperMixin, unittest.TestCase):
+    def setUp(self):
+        self.module = runpy.run_path(DAEMON)
+        self.state = context_state()
+        self.canonical = identity("weekend")
+        self.alias = identity("weekend-legacy")
+
+    def context(self, conversation_id, value, limit):
+        return self.module["message_context"](
+            self.state, conversation_id, identity(value), limit
+        )
+
+
+class FakeContextHelper(ContextHelperMixin, unittest.TestCase):
     def setUp(self):
         self.module = runpy.run_path(FAKE)
         state = context_state()
@@ -786,22 +791,6 @@ class FakeContextHelper(unittest.TestCase):
         return self.module["message_context"](
             conversation_id, identity(value), limit
         )
-
-    def test_alias_target_and_neighbours_canonicalize_for_both_requests(self):
-        for requested in (self.canonical, self.alias):
-            selected = self.context(requested, 'a2"', 3)
-            self.assertEqual([item["id"]["value"] for item in selected],
-                             ["a1", 'a2"', "a3}"])
-            self.assertTrue(all(item["conversation_id"] == self.canonical
-                                for item in selected))
-            self.assertEqual(
-                [item["id"]["value"] for item in self.context(requested, 'a2"', 2)],
-                ['a2"', "a3}"],
-            )
-
-    def test_missing_and_wrong_chat_are_not_found(self):
-        self.assertIsNone(self.context(self.canonical, "missing", 3))
-        self.assertIsNone(self.context(identity("bob"), 'a2"', 3))
 
 
 def participant_scenario():

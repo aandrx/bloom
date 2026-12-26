@@ -578,20 +578,7 @@ def serve_client(conn: socket.socket) -> None:
                 },
             })
         elif op == "sync_conversations":
-            if os.environ.get("BLOOM_FAKE_MISSED_MESSAGE") == "1":
-                # A stored phone message with no live Message event: the sidebar
-                # updates, and the open transcript must catch up from History.
-                ident = "missed-inbound-1"
-                thread = HISTORY["weekend@example.invalid"]
-                if not any(item["id"]["value"] == ident for item in thread):
-                    text = "Incoming after a missed live event"
-                    thread.append(message("weekend@example.invalid", ident, 1_700_000_520_000, text, False))
-                    CONVERSATIONS[0]["preview"] = text
-                    CONVERSATIONS[0]["last_message_at"] = 1_700_000_520_000
-                # Deliberately do not publish a Message or ConversationsChanged
-                # event: the /sync response alone must refresh the open thread.
-            else:
-                push_all({"event": "conversations_changed"})
+            push_all({"event": "conversations_changed"})
             write(conn, {
                 "request_id": request_id,
                 "response": {
