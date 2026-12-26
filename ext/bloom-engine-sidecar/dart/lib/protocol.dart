@@ -107,52 +107,29 @@ final class ShutdownCommand extends Command {
   final int requestId;
 }
 
-/// Recover only the correlation ID from a rejected send frame.
-///
-/// This lets an older daemon receive a negative send confirmation when paired
-/// with a newer sidecar, rather than waiting for its request timeout. It also
-/// covers attachment sends, which share the send waiter.
-int? rejectedSendRequestId(String line) {
-  try {
-    final decoded = jsonDecode(line);
-    if (decoded is Map<String, dynamic> &&
-        (decoded['type'] == 'send' || decoded['type'] == 'attachment_send') &&
-        decoded['request_id'] is int) {
-      return decoded['request_id'] as int;
-    }
-  } catch (_) {
-    // Invalid JSON has no trustworthy request ID.
-  }
-  return null;
-}
-
-int? _rejectedAttachmentRequestId(String line) {
-  try {
-    final decoded = jsonDecode(line);
-    if (decoded is Map<String, dynamic> &&
-        decoded['type'] == 'attachment_fetch' &&
-        decoded['request_id'] is int) {
-      return decoded['request_id'] as int;
-    }
-  } catch (_) {
-    // Invalid JSON has no trustworthy request ID.
-  }
-  return null;
-}
-
 /// Create a bounded, correlated reply when rejecting a command frame.
 String rejectedCommandFrame(String line, String code) {
-  final requestId = rejectedSendRequestId(line);
-  if (requestId != null) {
-    return sendConfirmFrame(
-      requestId: requestId,
-      messageId: '',
-      accepted: false,
-      error: code,
-    );
+  try {
+    final decoded = jsonDecode(line);
+    if (decoded is Map<String, dynamic> && decoded['request_id'] is int) {
+      final requestId = decoded['request_id'] as int;
+      final type = decoded['type'];
+      if (type == 'send' || type == 'attachment_send') {
+        return sendConfirmFrame(
+          requestId: requestId,
+          messageId: '',
+          accepted: false,
+          error: code,
+        );
+      }
+      if (type == 'attachment_fetch') {
+        return errorFrame(code: code, requestId: requestId);
+      }
+    }
+  } catch (_) {
+    // Invalid JSON has no trustworthy request ID.
   }
-  final fetchRequestId = _rejectedAttachmentRequestId(line);
-  return errorFrame(code: code, requestId: fetchRequestId);
+  return errorFrame(code: code);
 }
 
 /// Parse one stdin line. Throws ProtocolException on any malformed input.
@@ -203,8 +180,7 @@ Command decodeCommand(String line) {
         );
       }
       final normalizedRecipients = recipients.cast<String>();
-      if (normalizedRecipients.isEmpty ||
-          normalizedRecipients.any((value) => value.isEmpty)) {
+      if (normalizedRecipients.isEmpty) {
         throw ProtocolException(
           ProtocolCodes.invalidFrame,
           'recipients must not be empty',
@@ -241,9 +217,7 @@ Command decodeCommand(String line) {
         );
       }
       final normalizedRecipients = recipients.cast<String>();
-      if (normalizedRecipients.isEmpty ||
-          normalizedRecipients.any((value) => value.isEmpty) ||
-          path.isEmpty) {
+      if (normalizedRecipients.isEmpty || path.isEmpty) {
         throw ProtocolException(
           ProtocolCodes.invalidFrame,
           'attachment_send recipients and path must not be empty',
@@ -264,7 +238,7 @@ Command decodeCommand(String line) {
           'attachment_fetch requires integer request_id',
         );
       }
-      if (token is! String || !_attachmentTokenPattern.hasMatch(token)) {
+      if (token is! String || !attachmentTokenPattern.hasMatch(token)) {
         throw ProtocolException(
           ProtocolCodes.invalidToken,
           'attachment_fetch requires a 32-character lowercase hex token',
@@ -303,7 +277,7 @@ String? _optionalChatGuid(Map<String, dynamic> decoded) {
 String _frame(Map<String, Object?> body) =>
     jsonEncode(<String, Object?>{'version': protocolVersion, ...body});
 
-final RegExp _attachmentTokenPattern = RegExp(r'^[0-9a-f]{32}$');
+final RegExp attachmentTokenPattern = RegExp(r'^[0-9a-f]{32}$');
 
 /// Whether the sidecar can return historical messages.
 ///

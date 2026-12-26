@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
 
+import 'protocol.dart';
 import 'upstream/api/api.dart' as api;
 import 'upstream/lib.dart' as upstream;
 
@@ -137,15 +138,13 @@ class AttachmentRegistration {
 /// Bounded in-memory map from an opaque token to an engine attachment.
 class AttachmentRegistry {
   AttachmentRegistry({
-    this.maxEntries = 128,
+    this.maxEntries = AttachmentCache.maxEntries,
     String Function()? tokenFactory,
   }) : _tokenFactory = tokenFactory ?? _randomToken {
     if (maxEntries < 1) {
       throw ArgumentError.value(maxEntries, 'maxEntries');
     }
   }
-
-  static final RegExp _tokenPattern = RegExp(r'^[0-9a-f]{32}$');
 
   final int maxEntries;
   final String Function() _tokenFactory;
@@ -213,7 +212,7 @@ class AttachmentRegistry {
   String _uniqueToken() {
     for (var attempt = 0; attempt < 16; attempt++) {
       final token = _tokenFactory();
-      if (!_tokenPattern.hasMatch(token)) {
+      if (!attachmentTokenPattern.hasMatch(token)) {
         throw StateError('token factory returned an invalid token');
       }
       if (!_entries.containsKey(token)) return token;
@@ -268,7 +267,6 @@ class AttachmentCache {
   static const Duration maxAge = Duration(days: 30);
   static const Duration defaultTimeout = Duration(seconds: 120);
 
-  static final RegExp _tokenPattern = RegExp(r'^[0-9a-f]{32}$');
   static final RegExp _tokenFilePattern = RegExp(r'^([0-9a-f]{32})\.bin$');
   static final RegExp _tokenPartPattern =
       RegExp(r'^\.[0-9a-f]{32}\.[0-9a-f]{8}\.part$');
@@ -300,28 +298,28 @@ class AttachmentCache {
 
   /// Fetches the attachment registered under [token].
   Future<AttachmentCachedFile> fetch(String token, {Object? aps}) {
-    if (!_tokenPattern.hasMatch(token)) {
+    if (!attachmentTokenPattern.hasMatch(token)) {
       return Future.error(const AttachmentInvalidTokenFailure());
     }
-    if (registry.lookup(token) == null) {
+    final registration = registry.lookup(token);
+    if (registration == null) {
       return Future.error(const AttachmentInvalidTokenFailure());
     }
     // Two callers for one token must share one download. A shared temp name is
     // otherwise deletable by the second caller while the first is still writing.
     return _inFlight.putIfAbsent(token, () {
-      final pending = _fetchLocked(token, aps);
+      final pending = _fetchLocked(token, registration, aps);
       return pending.whenComplete(() {
         _inFlight.remove(token);
       });
     });
   }
 
-  Future<AttachmentCachedFile> _fetchLocked(String token, Object? aps) async {
-    final registration = registry.lookup(token);
-    if (registration == null) {
-      throw const AttachmentInvalidTokenFailure();
-    }
-
+  Future<AttachmentCachedFile> _fetchLocked(
+    String token,
+    AttachmentRegistration registration,
+    Object? aps,
+  ) async {
     await _ensureRoot();
 
     final finalFile = File('${root.path}/$token.bin');

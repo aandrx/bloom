@@ -221,7 +221,11 @@ void main() {
         ),
       );
       expect(unrelated['type'], 'error');
-      expect(rejectedSendRequestId('not json'), isNull);
+      expect(
+        decodeFrame(rejectedCommandFrame(
+            'not json', ProtocolCodes.invalidFrame))['request_id'],
+        isNull,
+      );
     });
 
     test('rejects a malformed attachment frame with its request id', () {
