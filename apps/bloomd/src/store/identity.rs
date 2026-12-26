@@ -536,24 +536,36 @@ pub fn reconcile_stored_direct_conversations(
 /// code is a guess; the count only shows whether the case occurs. A count, not
 /// identifiers, so it is safe to log.
 pub fn unlinked_phone_forms(store: &EncryptedStore) -> Result<usize, StoreError> {
-    let keys = stored_conversations(&store._connection)?
-        .iter()
-        .filter_map(|row| direct_handle(row).and_then(handle_key))
-        .filter_map(|key| key.strip_prefix("tel:").map(str::to_owned))
-        .collect::<BTreeSet<_>>();
-    let international = keys
-        .iter()
-        .filter_map(|key| key.strip_prefix('+'))
-        .collect::<Vec<_>>();
-    Ok(keys
-        .iter()
-        .filter(|key| !key.starts_with('+') && key.len() >= 7)
-        .filter(|key| {
-            international
-                .iter()
-                .any(|full| full.ends_with(key.as_str()))
-        })
-        .count())
+    let mut keys_by_transport: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for row in stored_conversations(&store._connection)? {
+        let Some(key) = direct_handle(&row).and_then(handle_key) else {
+            continue;
+        };
+        let Some(key) = key.strip_prefix("tel:").map(str::to_owned) else {
+            continue;
+        };
+        keys_by_transport
+            .entry(row.id.transport().as_str().to_owned())
+            .or_default()
+            .insert(key);
+    }
+    let mut total = 0;
+    for keys in keys_by_transport.values() {
+        let international = keys
+            .iter()
+            .filter_map(|key| key.strip_prefix('+'))
+            .collect::<Vec<_>>();
+        total += keys
+            .iter()
+            .filter(|key| !key.starts_with('+') && key.len() >= 7)
+            .filter(|key| {
+                international
+                    .iter()
+                    .any(|full| full.ends_with(key.as_str()))
+            })
+            .count();
+    }
+    Ok(total)
 }
 
 fn direct_handle(conversation: &Conversation) -> Option<&Handle> {
@@ -1550,6 +1562,60 @@ mod tests {
             unlinked_phone_forms(&store).unwrap(),
             1,
             "the pair differing by `+` is counted, never linked"
+        );
+    }
+
+    #[test]
+    fn unlinked_phone_forms_counts_only_within_one_transport() {
+        let (_dir, mut store) = setup();
+        let mut bare_cross = direct(
+            "cross-bare",
+            "cross-bare",
+            "15550000031",
+            HandleKind::Tel,
+            None,
+        );
+        bare_cross.id =
+            ConversationId::new(TransportId::new("transport-a").unwrap(), "cross-bare").unwrap();
+        let mut plus_cross = direct(
+            "cross-plus",
+            "cross-plus",
+            "+15550000031",
+            HandleKind::Tel,
+            None,
+        );
+        plus_cross.id =
+            ConversationId::new(TransportId::new("transport-b").unwrap(), "cross-plus").unwrap();
+        for row in [&bare_cross, &plus_cross] {
+            super::super::conversations::upsert_conversation(&mut store, row).unwrap();
+        }
+        assert_eq!(
+            unlinked_phone_forms(&store).unwrap(),
+            0,
+            "a bare number in one transport is not compared with a `+` number in another"
+        );
+
+        let bare_same = direct(
+            "same-bare",
+            "same-bare",
+            "15550000032",
+            HandleKind::Tel,
+            None,
+        );
+        let plus_same = direct(
+            "same-plus",
+            "same-plus",
+            "+15550000032",
+            HandleKind::Tel,
+            None,
+        );
+        for row in [&bare_same, &plus_same] {
+            super::super::conversations::upsert_conversation(&mut store, row).unwrap();
+        }
+        assert_eq!(
+            unlinked_phone_forms(&store).unwrap(),
+            1,
+            "a `+` and bare number in the same transport are still counted"
         );
     }
 }
