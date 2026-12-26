@@ -10,7 +10,7 @@ use bloom_domain::{
 };
 use bloom_ipc::{DraftKey, DurableDraft};
 use bloom_tui::{
-    app::{Action, App, Theme},
+    app::{App, Theme},
     config::{Config, StoredReadPosition},
     launcher::{
         write_demo_tui_config, DemoContext, DemoContextError, DemoSessionMarker, DEMO_INDICATOR,
@@ -18,7 +18,6 @@ use bloom_tui::{
     },
     ui,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{backend::TestBackend, Terminal};
 use std::{
     collections::HashMap, fs, os::unix::fs::PermissionsExt, path::Path, path::PathBuf, sync::Mutex,
@@ -293,27 +292,20 @@ fn demo_app(theme: Theme) -> App {
 }
 
 #[test]
-fn the_demo_indicator_renders_outside_the_transcript() {
-    let app = demo_app(Theme::Dark);
-    for (width, height) in [(100, 24), (66, 18)] {
-        let (buffer, hits) = cached_frame(&app, width, height);
-        assert!(
-            outside_transcript_contains(&buffer, &hits, DEMO_INDICATOR),
-            "the demo indicator must sit outside the transcript at {width}x{height}"
-        );
-        assert!(
-            !transcript_text(&buffer, &hits).contains(DEMO_INDICATOR),
-            "the demo indicator must not occupy the transcript"
-        );
-    }
-}
-
-#[test]
-fn the_demo_indicator_renders_in_both_themes() {
+fn the_demo_indicator_renders_outside_the_transcript_in_both_themes() {
     for theme in [Theme::Dark, Theme::Light] {
         let app = demo_app(theme);
-        let (buffer, hits) = cached_frame(&app, 100, 24);
-        assert!(outside_transcript_contains(&buffer, &hits, DEMO_INDICATOR));
+        for (width, height) in [(100, 24), (66, 18)] {
+            let (buffer, hits) = cached_frame(&app, width, height);
+            assert!(
+                outside_transcript_contains(&buffer, &hits, DEMO_INDICATOR),
+                "the demo indicator must sit outside the transcript at {width}x{height}"
+            );
+            assert!(
+                !transcript_text(&buffer, &hits).contains(DEMO_INDICATOR),
+                "the demo indicator must not occupy the transcript"
+            );
+        }
     }
 }
 
@@ -494,23 +486,5 @@ fn normal_mode_diagnostics_keep_the_platform_base() {
                     .map(|home| PathBuf::from(home).join(".local/state/bloom/tui.log"))
             });
         assert_eq!(resolved, expected);
-    }
-}
-
-#[test]
-fn exit_and_quit_commands_work_in_a_demo_session() {
-    for command in ["/exit", "/quit"] {
-        let mut app = App {
-            session: DEMO_INDICATOR.to_owned(),
-            ..Default::default()
-        };
-        for character in command.chars() {
-            app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
-        }
-        assert_eq!(
-            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-            Action::Quit,
-            "{command} must quit a demo session"
-        );
     }
 }

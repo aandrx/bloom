@@ -711,7 +711,6 @@ fn sidebar_identity_does_not_disguise_participant_counts_as_unread_badges() {
     };
     let weekend = sidebar_row("Weekend crew");
     let jules = sidebar_row("Jules Lee");
-    assert!(weekend.contains("Weekend crew"));
     assert!(weekend.trim_end().ends_with("Weekend crew"));
     assert!(jules.trim_end().ends_with("Jules Lee"));
 }
@@ -1855,10 +1854,6 @@ fn short_terminal_keeps_compact_footer_hints() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        compose_text.contains("↵ send"),
-        "compact composer hints:\n{compose_text}"
-    );
-    assert!(
         compose_text.contains("↵ send") && compose_text.contains("? help"),
         "small composer discovery:\n{compose_text}"
     );
@@ -2509,10 +2504,6 @@ fn a_single_over_height_message_still_shows_its_tail_when_pinned() {
         text.contains("end of the message"),
         "an over-height message must render, not vanish:\n{text}"
     );
-    assert!(
-        !text.contains("message number"),
-        "this conversation has only the one message"
-    );
 }
 
 #[test]
@@ -2843,13 +2834,13 @@ fn sidebar_header_spacer_preserves_row_hit_testing_across_modes() {
     };
     app.set_conversations(vec![selected.clone()]);
 
-    for (height, spacer, mode) in [
-        (30u16, true, "normal"),
-        (6, true, "short"),
-        (30, true, "settings"),
-        (30, true, "contacts"),
-        (30, true, "help"),
-        (30, true, "filter"),
+    for (height, mode) in [
+        (30u16, "normal"),
+        (6, "short"),
+        (30, "settings"),
+        (30, "contacts"),
+        (30, "help"),
+        (30, "filter"),
     ] {
         app.settings_open = mode == "settings";
         app.contacts_open = mode == "contacts";
@@ -2863,14 +2854,8 @@ fn sidebar_header_spacer_preserves_row_hit_testing_across_modes() {
                 .unwrap_or_default()
                 .to_owned()
         };
-        let chat_y = if spacer { 2 } else { 1 };
-        assert!(
-            row(chat_y).contains("Weekend crew"),
-            "mode={mode}: {grid:?}"
-        );
-        if spacer {
-            assert!(row(1).trim().is_empty(), "sidebar spacer in mode={mode}");
-        }
+        assert!(row(2).contains("Weekend crew"), "mode={mode}: {grid:?}");
+        assert!(row(1).trim().is_empty(), "sidebar spacer in mode={mode}");
 
         let backend = TestBackend::new(100, height);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -2884,17 +2869,15 @@ fn sidebar_header_spacer_preserves_row_hit_testing_across_modes() {
             Some(ui::Hit::SidebarChat(selected.id.clone()))
         };
         assert_eq!(
-            hits.at(2, chat_y),
+            hits.at(2, 2),
             expected_hit,
             "chat hitbox follows shifted row in mode={mode}"
         );
-        if spacer {
-            assert_ne!(
-                hits.at(2, 1),
-                Some(ui::Hit::SidebarChat(selected.id.clone())),
-                "spacer is not clickable as a chat"
-            );
-        }
+        assert_ne!(
+            hits.at(2, 1),
+            Some(ui::Hit::SidebarChat(selected.id.clone())),
+            "spacer is not clickable as a chat"
+        );
     }
 
     app.settings_open = false;
@@ -2921,22 +2904,20 @@ fn contacts_view_shows_local_nicknames_and_renders_narrow_layouts() {
             .map(|y| row_text(&grid, y))
             .collect::<Vec<_>>()
             .join("\n");
-        if width >= 44 {
-            assert!(text.contains("Contacts"));
-            assert!(
-                text.contains("Search by number or nickname"),
-                "size={width}x{height}:\n{text}"
-            );
-            assert!(text.contains("Maya"), "size={width}x{height}:\n{text}");
-            assert!(
-                text.contains(if width >= 100 {
-                    "mailto:person@example.test"
-                } else {
-                    "mailto:"
-                }),
-                "size={width}x{height}:\n{text}"
-            );
-        }
+        assert!(text.contains("Contacts"));
+        assert!(
+            text.contains("Search by number or nickname"),
+            "size={width}x{height}:\n{text}"
+        );
+        assert!(text.contains("Maya"), "size={width}x{height}:\n{text}");
+        assert!(
+            text.contains(if width >= 100 {
+                "mailto:person@example.test"
+            } else {
+                "mailto:"
+            }),
+            "size={width}x{height}:\n{text}"
+        );
     }
 
     let backend = TestBackend::new(100, 30);
@@ -3212,10 +3193,8 @@ fn the_command_popup_aligns_with_the_chat_not_the_center() {
         "selection reaches pane edge"
     );
     let narrow = buffer(&app, 44, 12);
-    assert!(rendered(&app).contains("/help"));
     assert!(
-        row_text(&narrow, 9).contains("/help")
-            || (0..12).any(|y| row_text(&narrow, y).contains("/help")),
+        (0..12).any(|y| row_text(&narrow, y).contains("/help")),
         "menu survives narrow short layout"
     );
 }

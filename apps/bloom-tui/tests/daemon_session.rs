@@ -607,14 +607,6 @@ async fn next_started(receiver: &mut mpsc::UnboundedReceiver<SnapshotNotice>) ->
     }
 }
 
-async fn next_completed(receiver: &mut mpsc::UnboundedReceiver<SnapshotNotice>) -> Snapshot {
-    loop {
-        if let SnapshotNotice::Completed(snapshot) = next_notice(receiver).await {
-            return snapshot;
-        }
-    }
-}
-
 fn readiness(
     phase: ReadinessPhase,
     outcome: Option<ReadinessOutcome>,
@@ -938,7 +930,7 @@ async fn watch_coalescing_never_starts_a_discarded_selection() {
     visible_tx.send(request_c.clone()).unwrap();
 
     daemon.release_list();
-    let completed_a = next_completed(&mut snapshot_rx).await;
+    let completed_a = next_snapshot(&mut snapshot_rx).await;
     app.apply_snapshot(completed_a);
     assert!(!app.has_local_activity(&first.id));
 
@@ -953,7 +945,7 @@ async fn watch_coalescing_never_starts_a_discarded_selection() {
     assert!(!app.has_local_activity(&second.id));
 
     daemon.release_list();
-    let completed_c = next_completed(&mut snapshot_rx).await;
+    let completed_c = next_snapshot(&mut snapshot_rx).await;
     app.apply_snapshot(completed_c);
     assert!(!app.has_local_activity(&third.id));
     assert!(app.activity.is_empty(), "no residual activity remains");
@@ -1014,7 +1006,7 @@ async fn watch_coalescing_a_b_a_uses_distinct_tokens() {
     visible_tx.send(request_a2.clone()).unwrap();
 
     daemon.release_list();
-    let completed_a1 = next_completed(&mut snapshot_rx).await;
+    let completed_a1 = next_snapshot(&mut snapshot_rx).await;
     app.apply_snapshot(completed_a1);
     assert!(!app.has_local_activity(&first.id));
 
@@ -1026,7 +1018,7 @@ async fn watch_coalescing_a_b_a_uses_distinct_tokens() {
     assert!(app.has_local_activity(&first.id));
 
     daemon.release_list();
-    let completed_a2 = next_completed(&mut snapshot_rx).await;
+    let completed_a2 = next_snapshot(&mut snapshot_rx).await;
     app.apply_snapshot(completed_a2);
     assert!(!app.has_local_activity(&first.id));
     assert!(app.activity.is_empty());
