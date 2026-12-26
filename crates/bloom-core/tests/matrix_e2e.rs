@@ -1,5 +1,7 @@
 use anyhow::{Context, Result};
-use bloom_core::{Bloom, CoreEvent, EncryptionStatus, MembershipState, SecretStore};
+use bloom_core::{
+    Bloom, CoreEvent, EncryptionStatus, MembershipState, SecretStore, SecretStoreError,
+};
 use std::{
     collections::HashMap,
     env,
@@ -12,10 +14,10 @@ use tokio::time::timeout;
 #[derive(Default)]
 struct FakeSecrets(Mutex<HashMap<String, Vec<u8>>>);
 impl SecretStore for FakeSecrets {
-    fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+    fn get(&self, key: &str) -> std::result::Result<Option<Vec<u8>>, SecretStoreError> {
         Ok(self.0.lock().unwrap().get(key).cloned())
     }
-    fn set(&self, key: &str, value: &[u8]) -> Result<()> {
+    fn set(&self, key: &str, value: &[u8]) -> std::result::Result<(), SecretStoreError> {
         self.0
             .lock()
             .unwrap()
@@ -105,7 +107,7 @@ async fn local_synapse_login_invite_encrypted_messages_and_offline_restore() -> 
             .any(|v| v == alice_password.as_bytes()),
         "Alice password persisted"
     );
-    let (_alice_rx, _alice_sync) = alice.start_sync(128).await?;
+    let (_alice_rx, _alice_sync) = alice.start_sync().await?;
     let room = alice.direct(&bob_user).await?;
     assert!(
         alice.rooms().await.iter().any(|s| s.room_id == room
@@ -131,7 +133,7 @@ async fn local_synapse_login_invite_encrypted_messages_and_offline_restore() -> 
             .any(|v| v == bob_password.as_bytes()),
         "Bob password persisted"
     );
-    let (mut bob_rx, bob_sync) = bob.start_sync(128).await?;
+    let (mut bob_rx, bob_sync) = bob.start_sync().await?;
     wait_summary(
         &bob,
         &room,
@@ -175,7 +177,7 @@ async fn local_synapse_login_invite_encrypted_messages_and_offline_restore() -> 
     drop(bob);
     let reopened = Bloom::open("http://127.0.0.1:8008", &bob_dir, &bob_user, bob_secrets).await?;
     assert!(reopened.restore().await?);
-    let (mut restored_rx, _restored_sync) = reopened.start_sync(128).await?;
+    let (mut restored_rx, _restored_sync) = reopened.start_sync().await?;
     let offline = next_message(&mut restored_rx, &room, &second).await?;
     assert_eq!(offline.sender, alice_user_id(&alice_user));
     assert!(!offline.event_id.is_empty());

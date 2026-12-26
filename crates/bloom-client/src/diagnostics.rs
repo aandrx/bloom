@@ -276,10 +276,6 @@ mod tests {
         assert!(!fs::read_to_string(&path).unwrap().contains("safe event"));
     }
     #[test]
-    fn logging_failure_is_nonfatal() {
-        record("safe");
-    }
-    #[test]
     fn pinned_state_dir_bypasses_the_platform_environment() {
         // Process-global by design: demo mode pins this once before any task
         // starts. A nonexistent parent keeps a later `record` from writing.

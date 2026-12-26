@@ -327,13 +327,11 @@ impl StartupState {
         let connected = state == ConnectionState::Connected;
         match state {
             ConnectionState::Connected => {
-                self.connected = true;
                 if self.failure == Some(StartupFailure::Disconnected) {
                     self.failure = None;
                 }
             }
             ConnectionState::Connecting => {
-                self.connected = false;
                 // Connecting is a normal in-progress state, not a terminal error.
                 // Do not erase a snapshot that may have arrived through another
                 // channel just before this status update.
@@ -342,7 +340,6 @@ impl StartupState {
                 }
             }
             ConnectionState::Disconnected => {
-                self.connected = false;
                 self.connection_epoch = self.connection_epoch.wrapping_add(1);
                 self.opened = false;
                 self.snapshot_ready = false;

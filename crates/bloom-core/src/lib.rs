@@ -10,25 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::{broadcast, watch};
 
-pub trait SecretStore: Send + Sync {
-    fn get(&self, key: &str) -> Result<Option<Vec<u8>>>;
-    fn set(&self, key: &str, value: &[u8]) -> Result<()>;
-}
-pub struct OsKeyring;
-impl SecretStore for OsKeyring {
-    fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        match keyring::Entry::new("bloom", key)?.get_secret() {
-            Ok(v) => Ok(Some(v)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(anyhow!(e).context("OS keychain unavailable")),
-        }
-    }
-    fn set(&self, key: &str, value: &[u8]) -> Result<()> {
-        keyring::Entry::new("bloom", key)?
-            .set_secret(value)
-            .context("OS keychain unavailable")
-    }
-}
+pub use bloom_secrets::{OsKeyring, SecretStore, SecretStoreError};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum MembershipState {
     Invited,
@@ -259,20 +241,17 @@ impl Bloom {
             .filter_map(|e| message_from_timeline(e, SendState::Sent))
             .collect())
     }
-    pub fn subscribe(&self, _n: usize) -> broadcast::Receiver<CoreEvent> {
+    pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
         self.events.subscribe()
     }
-    pub async fn start_sync(
-        &self,
-        _n: usize,
-    ) -> Result<(broadcast::Receiver<CoreEvent>, SyncTask)> {
+    pub async fn start_sync(&self) -> Result<(broadcast::Receiver<CoreEvent>, SyncTask)> {
         if self
             .sync_running
             .swap(true, std::sync::atomic::Ordering::AcqRel)
         {
             return Err(anyhow!("sync task already running for this client"));
         }
-        let rx = self.subscribe(128);
+        let rx = self.subscribe();
         let (cancel, mut stopped) = watch::channel(false);
         let lifetime = self.sync_cancel.clone();
         let running = SyncRunningGuard(self.sync_running.clone());
@@ -387,7 +366,9 @@ fn decode_session(bytes: &[u8]) -> Result<MatrixSession> {
     Ok(serde_json::from_slice(bytes)?)
 }
 fn save_session(secrets: &dyn SecretStore, namespace: &str, session: &MatrixSession) -> Result<()> {
-    secrets.set(&format!("{namespace}:session"), &encode_session(session)?)
+    let bytes = encode_session(session)?;
+    secrets.set(&format!("{namespace}:session"), &bytes)?;
+    Ok(())
 }
 fn message_from_timeline(
     e: matrix_sdk::deserialized_responses::TimelineEvent,
@@ -462,15 +443,15 @@ mod tests {
         fail_set: bool,
     }
     impl SecretStore for Fake {
-        fn get(&self, k: &str) -> Result<Option<Vec<u8>>> {
+        fn get(&self, k: &str) -> std::result::Result<Option<Vec<u8>>, SecretStoreError> {
             if self.fail_get {
-                anyhow::bail!("read failure")
+                return Err(SecretStoreError::BackendUnavailable);
             }
             Ok(self.values.lock().unwrap().get(k).cloned())
         }
-        fn set(&self, k: &str, v: &[u8]) -> Result<()> {
+        fn set(&self, k: &str, v: &[u8]) -> std::result::Result<(), SecretStoreError> {
             if self.fail_set {
-                anyhow::bail!("write failure")
+                return Err(SecretStoreError::BackendUnavailable);
             }
             self.values.lock().unwrap().insert(k.into(), v.into());
             Ok(())

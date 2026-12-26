@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-keyring.workspace = true
+bloom-secrets = { path = "../bloom-secrets" }
 matrix-sdk.workspace = true
 rand = "0.8"
 serde.workspace = true

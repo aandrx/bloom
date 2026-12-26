@@ -254,83 +254,21 @@ pub trait Transport: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
-    use tokio::sync::mpsc;
+    use crate::testing::FakeTransport;
+    use std::sync::Arc;
 
-    struct MemoryTransport {
-        receiver_taken: Mutex<bool>,
-        sender: Mutex<Option<mpsc::Sender<TransportEvent>>>,
-        started: Mutex<bool>,
-        stopped: Mutex<bool>,
-    }
-    impl MemoryTransport {
-        fn new() -> Self {
-            Self {
-                receiver_taken: Mutex::new(false),
-                sender: Mutex::new(None),
-                started: Mutex::new(false),
-                stopped: Mutex::new(false),
-            }
-        }
-        async fn emit(&self, event: TransportEvent) -> TransportResult<()> {
-            let sender = self
-                .sender
-                .lock()
-                .unwrap()
-                .clone()
-                .ok_or(TransportError::TransportUnavailable)?;
-            sender
-                .send(event)
-                .await
-                .map_err(|_| TransportError::TransportUnavailable)
-        }
-    }
-    #[async_trait]
-    impl Transport for MemoryTransport {
-        fn id(&self) -> TransportId {
-            TransportId::new("test").unwrap()
-        }
-        fn capabilities(&self) -> Capabilities {
-            Capabilities::default()
-        }
-        async fn take_events(&self) -> TransportResult<mpsc::Receiver<TransportEvent>> {
-            let mut taken = self.receiver_taken.lock().unwrap();
-            if *taken {
-                return Err(TransportError::Internal);
-            }
-            *taken = true;
-            let (tx, rx) = mpsc::channel(1);
-            *self.sender.lock().unwrap() = Some(tx);
-            Ok(rx)
-        }
-        async fn start(&self) -> TransportResult<()> {
-            if self.sender.lock().unwrap().is_none() {
-                return Err(TransportError::Internal);
-            }
-            *self.started.lock().unwrap() = true;
-            Ok(())
-        }
-        async fn stop(&self) -> TransportResult<()> {
-            if !*self.stopped.lock().unwrap() {
-                *self.stopped.lock().unwrap() = true;
-                self.sender.lock().unwrap().take();
-            }
-            Ok(())
-        }
-        async fn conversations(&self) -> TransportResult<Vec<Conversation>> {
-            Ok(vec![])
-        }
-        async fn history(&self, _: &ConversationId, _: u16) -> TransportResult<Vec<Message>> {
-            Ok(vec![])
-        }
-        async fn send(&self, _: &ConversationId, _: OutgoingBody) -> TransportResult<MessageId> {
-            Err(TransportError::Unsupported)
-        }
+    fn fake_transport() -> FakeTransport {
+        FakeTransport::new(
+            TransportId::new("test").unwrap(),
+            Capabilities::default(),
+            Vec::new(),
+            1,
+        )
     }
 
     #[tokio::test]
     async fn bounded_channel_backpressures_and_closed_receiver_fails() {
-        let transport = MemoryTransport::new();
+        let transport = fake_transport();
         assert!(transport.start().await.is_err());
         let mut events = transport.take_events().await.unwrap();
         assert!(transport.take_events().await.is_err());
@@ -339,9 +277,11 @@ mod tests {
             .emit(TransportEvent::ConversationsChanged)
             .await
             .unwrap();
-        let tx = transport.sender.lock().unwrap().clone().unwrap();
-        let blocked =
-            tokio::spawn(async move { tx.send(TransportEvent::ConversationsChanged).await });
+        let transport = Arc::new(transport);
+        let blocked = {
+            let transport = transport.clone();
+            tokio::spawn(async move { transport.emit(TransportEvent::ConversationsChanged).await })
+        };
         assert!(!blocked.is_finished());
         events.recv().await.unwrap();
         blocked.await.unwrap().unwrap();
@@ -357,7 +297,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_is_idempotent_and_closes_producers() {
-        let transport = Arc::new(MemoryTransport::new());
+        let transport = fake_transport();
         let mut events = transport.take_events().await.unwrap();
         transport.start().await.unwrap();
         transport.stop().await.unwrap();
